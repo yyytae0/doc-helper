@@ -11,8 +11,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run assets -- engine
@@ -44,23 +44,23 @@ jobs:
           Start-Process $un.FullName -ArgumentList '/S' -Wait
           for ($i = 0; $i -lt 30 -and ((Test-Path $env:APP) -or (Test-Path $data)); $i++) { Start-Sleep 1 }
           if ((Test-Path $env:APP) -or (Test-Path $data)) { throw '삭제되지 않은 파일이 있습니다' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: windows-screens, path: '${{ runner.temp }}/시험 폴더/*.png' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: windows, path: dist/DocHelper-Setup.exe }
   mac:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npm run assets -- engine
       - run: npm test
       - run: npm run dist:mac
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: { name: mac, path: dist/DocHelper-mac.dmg }
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -69,8 +69,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with: { path: files }
       - run: |
           cd files && sha256sum windows/*.exe mac/*.dmg | sed 's# .*/# #' > SHA256SUMS.txt

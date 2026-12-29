@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AiStatus, Result, SetupState } from '../shared/api'
-import { Chat } from './Chat'
-import { Excel } from './Excel'
 import { Setup } from './Setup'
+import { Workspace } from './Workspace'
 
 export async function unwrap<T>(promise: Promise<Result<T>>): Promise<T> {
   const result = await promise
@@ -10,13 +9,10 @@ export async function unwrap<T>(promise: Promise<Result<T>>): Promise<T> {
   return result.value
 }
 
-type Tab = 'excel' | 'chat' | 'setup'
-const TABS: [Tab, string][] = [['excel', '엑셀 정리'], ['chat', '문서 도움'], ['setup', 'AI 설정']]
-
 export function App() {
   const [setup, setSetup] = useState<SetupState>()
   const [status, setStatus] = useState<AiStatus>({ state: 'none' })
-  const [tab, setTab] = useState<Tab>('excel')
+  const [settings, setSettings] = useState(false)
   const [failure, setFailure] = useState('')
 
   useEffect(() => {
@@ -37,15 +33,12 @@ export function App() {
     <>
       <header className="top">
         <strong className="brand">문서도우미</strong>
-        <nav aria-label="화면 이동">
-          {TABS.map(([id, label]) => <button key={id} className="tab" aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>{label}</button>)}
-        </nav>
         <Status status={status} onRestart={restart} />
+        <button onClick={() => setSettings(!settings)}>{settings ? '대화로 돌아가기' : 'AI 설정'}</button>
       </header>
-      {/* 화면을 옮겨도 작업 중인 내용이 사라지지 않도록 숨기기만 한다. */}
-      <main hidden={tab !== 'excel'} className="page wide"><Excel ready={status.state === 'ready'} /></main>
-      <main hidden={tab !== 'chat'} className="page"><Chat ready={status.state === 'ready'} /></main>
-      {tab === 'setup' && <main className="page"><Setup setup={setup} onChange={setSetup} /></main>}
+      {/* 설정을 열어도 작업 중인 내용이 사라지지 않도록 숨기기만 한다. */}
+      <main hidden={settings} className="page wide"><Workspace ready={status.state === 'ready'} /></main>
+      {settings && <main className="page"><Setup setup={setup} onChange={setSetup} /></main>}
     </>
   )
 }

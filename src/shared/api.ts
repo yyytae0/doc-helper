@@ -1,4 +1,4 @@
-import type { Fix, Preview, SheetInfo } from '../core/engine'
+import type { Answer, Fix, Preview, SheetInfo } from '../core/engine'
 
 export interface ModelView {
   id: string
@@ -39,7 +39,12 @@ export interface SheetView {
   rows: { n: number; cells: string[] }[]
 }
 
-export type PlanResult =
+export interface Message { role: 'user' | 'assistant'; content: string }
+
+export type AskResult =
+  /** 글은 onChatText로 이미 다 보냈다. */
+  | { kind: 'text' }
+  | { kind: 'answer'; answerId: number; answer: Answer }
   | { kind: 'preview'; planId: number; preview: Preview }
   | { kind: 'blocked'; planId: number; reason: string; fixes: { id: Fix; label: string }[] }
   | { kind: 'message'; status: 'ask' | 'unsupported' | 'medical'; message: string }
@@ -58,11 +63,15 @@ export interface Api {
   openDropped(file: File): Promise<Result<OpenedFile>>
   openSaved(): Promise<Result<OpenedFile>>
   readSheet(sheet: string, headerRow?: number): Promise<Result<SheetView>>
-  plan(sheet: string, headerRow: number, request: string): Promise<Result<PlanResult>>
-  applyFixes(planId: number, fixes: Fix[]): Promise<Result<PlanResult>>
+  closeFile(): Promise<Result<null>>
+  /** 대화의 마지막 말에 답한다. 파일을 열었으면 보고 있는 시트와 제목 줄을 함께 보낸다. */
+  ask(messages: Message[], place: { sheet: string; headerRow: number } | null): Promise<Result<AskResult>>
+  /** 질문의 답으로 나온 집계표를 새 시트로 저장할 수 있게 미리보기를 만든다. */
+  answerToSheet(answerId: number): Promise<Result<AskResult>>
+  forgetChat(): Promise<Result<null>>
+  applyFixes(planId: number, fixes: Fix[]): Promise<Result<AskResult>>
   save(planId: number): Promise<Result<{ name: string } | null>>
   showSaved(): Promise<Result<null>>
-  chat(messages: { role: 'user' | 'assistant'; content: string }[]): Promise<Result<null>>
   cancelAi(): Promise<Result<null>>
   copyText(text: string): Promise<Result<null>>
   onAiStatus(fn: (status: AiStatus) => void): () => void

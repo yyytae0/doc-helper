@@ -6,11 +6,11 @@ import { basename, dirname, extname, join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell } from 'electron'
 import { AiError, LlamaServer } from '../ai/llama'
-import { makePlan, unnamedDeletes } from '../ai/planner'
+import { makePlan, unnamedDeletes, type Turn } from '../ai/planner'
 import type { Fix, RunResult, SheetInfo } from '../core/engine'
 import type { Operation } from '../core/plan'
 import { CHAT_SYSTEM, PLAN_SYSTEM } from '../core/prompt'
-import type { AiStatus, OpenedFile, PlanResult, Result, SheetView } from '../shared/api'
+import type { AiStatus, AskResult, Message, OpenedFile, Result, SheetView } from '../shared/api'
 import { cleanPartial, findModel, install, isInstalled, modelPath, remove, setFolder, setupState } from './models'
 
 const dev = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
@@ -134,6 +134,10 @@ interface Plan { source: Source; sheet: string; headerRow: number; operations: O
 let source: Source | undefined
 let nextId = 0
 let plan: { id: number; data: Plan } | undefined
+/** "그중 여자는?"처럼 이어지는 요청을 위해 지금 표에 대한 최근 요청을 기억한다. */
+let turns: Turn[] = []
+let answers = new Map<number, Plan>()
+function forgetTable() { plan = undefined; turns = []; answers = new Map() }
 let savedPath: string | undefined
 let job: AbortController | undefined
 const hashOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -149,14 +153,34 @@ async function open(path: string): Promise<OpenedFile> {
   const first = loaded.sheets.find((s) => !s.hidden) ?? loaded.sheets[0]
   const view = await work<SheetView>('view', loaded.bytes, first.name)
   source = { id: ++nextId, path, name, bytes: loaded.bytes, hash: hashOf(raw) }
-  plan = undefined
+  forgetTable()
   return { id: source.id, name, sheets: loaded.sheets, view }
 }
 
-const runPlan = (p: Plan, fixes: Fix[]) => work<RunResult>('run', p.source.bytes, p.sheet, p.headerRow, p.operations, fixes)
-function present(data: Plan, result: RunResult): PlanResult {
-  plan = { id: ++nextId, data: { ...data, ...(result.kind === 'ok' && { bytes: result.bytes }) } }
-  return result.kind === 'ok' ? { kind: 'preview', planId: plan.id, preview: result.preview } : { ...result, planId: plan.id }
+const runPlan = (p: Plan, fixes: Fix[], asking = false) => work<RunResult>('run', p.source.bytes, p.sheet, p.headerRow, p.operations, fixes, asking)
+function present(data: Plan, result: RunResult): AskResult {
+  const id = ++nextId
+  if (result.kind === 'answer') {
+    answers.set(id, data)
+    return { ...result, answerId: id }
+  }
+  plan = { id, data: { ...data, ...(result.kind === 'ok' && { bytes: result.bytes }) } }
+  return result.kind === 'ok' ? { kind: 'preview', planId: id, preview: result.preview } : { ...result, planId: id }
+}
+
+/** 엑셀과 상관없는 글을 써서 화면으로 흘려보낸다. */
+async function write(messages: Message[], signal: AbortSignal): Promise<AskResult> {
+  // 최근 대화만 보낸다. 대략 글자 수로 AI가 읽을 수 있는 양을 넘지 않게 한다.
+  const recent: Message[] = []
+  let size = 0
+  for (const m of messages.slice().reverse()) {
+    size += m.content.length
+    if (recent.length && size > 5000) break
+    recent.unshift(m)
+  }
+  while (recent[0]?.role === 'assistant') recent.shift()
+  await ai.stream([{ role: 'system', content: CHAT_SYSTEM }, ...recent], (text) => send('chat-text', text), signal)
+  return { kind: 'text' }
 }
 
 function stamp() {
@@ -223,24 +247,39 @@ const handlers: Record<string, (...args: never[]) => Promise<unknown>> = {
     if (!savedPath) throw new UserError('file', '저장한 파일을 찾을 수 없어요.')
     return open(savedPath)
   },
-  readSheet: (sheet: string, headerRow?: number) => { plan = undefined; return work('view', needSource().bytes, sheet, headerRow) },
+  async closeFile() { source = undefined; forgetTable(); return null },
+  async forgetChat() { forgetTable(); return null },
+  readSheet: (sheet: string, headerRow?: number) => { forgetTable(); return work('view', needSource().bytes, sheet, headerRow) },
 
-  async plan(sheet: string, headerRow: number, request: string): Promise<PlanResult> {
-    const current = needSource()
+  async ask(messages: Message[], place: { sheet: string; headerRow: number } | null): Promise<AskResult> {
     if (status.state !== 'ready') throw new UserError('ai', 'AI가 아직 준비되지 않았어요. 잠시 뒤 다시 시도해 주세요.')
-    if (!request.trim() || request.length > 1000) throw new UserError('request', '요청을 1,000자 안으로 적어 주세요.')
+    const request = messages.at(-1)?.content.trim() ?? ''
+    if (!request) throw new UserError('request', '요청을 적어 주세요.')
+    if (request.length > 6000) throw new UserError('long', '글이 너무 길어요. 6,000자 안으로 나눠서 넣어 주세요.')
     const signal = beginJob()
-    const { info } = await work<SheetView>('view', current.bytes, sheet, headerRow)
-    const draft: Plan = { source: current, sheet, headerRow, operations: [] }
-    const { reply, result } = await makePlan(ai, info, request, async (r) => (r.status === 'ok' ? runPlan({ ...draft, operations: r.operations }, []) : null), signal)
+    // 긴 글을 붙여 넣었다면 표에 대한 요청이 아니라 다듬거나 요약할 글이다.
+    if (!place || request.length > 1000) return write(messages, signal)
+
+    const current = needSource()
+    const { info } = await work<SheetView>('view', current.bytes, place.sheet, place.headerRow)
+    const draft: Plan = { source: current, ...place, operations: [] }
+    const { reply, result } = await makePlan(ai, info, request, async (r) => (r.operations.length ? runPlan({ ...draft, operations: r.operations }, [], r.status === 'answer') : null), signal, undefined, turns)
+    if (reply.status === 'write') return write(messages, signal)
+    if (reply.status !== 'medical' && reply.status !== 'unsupported') turns = [...turns, { request, json: JSON.stringify(reply) }].slice(-3)
     if (!result) {
-      const fallback = { ask: '어떤 열을 어떻게 바꿀지 조금 더 자세히 적어 주세요.', unsupported: '이 프로그램으로는 할 수 없는 작업이에요.', medical: '', ok: '' }[reply.status]
-      const message = reply.status === 'medical' ? '진단, 약, 환자 상태 같은 진료 판단은 도와드릴 수 없어요. 담당 의료진에게 확인해 주세요.' : reply.message || fallback
-      return { kind: 'message', status: reply.status as 'ask', message }
+      const status = reply.status === 'medical' || reply.status === 'unsupported' ? reply.status : 'ask'
+      const fallback = { ask: '어떤 열을 어떻게 바꿀지 조금 더 자세히 적어 주세요.', unsupported: '이 프로그램으로는 할 수 없는 작업이에요.', medical: '' }[status]
+      const message = status === 'medical' ? '진단, 약, 환자 상태 같은 진료 판단은 도와드릴 수 없어요. 담당 의료진에게 확인해 주세요.' : reply.message || fallback
+      return { kind: 'message', status, message }
     }
     const unnamed = unnamedDeletes(request, reply.operations)
     if (result.kind === 'ok' && unnamed.length) result.preview.warnings.unshift(`요청에 이름이 없던 ${unnamed.map((n) => `‘${n}’`).join(', ')} 열도 지워요. 맞는지 확인해 주세요.`)
     return present({ ...draft, operations: reply.operations }, result)
+  },
+  async answerToSheet(answerId: number) {
+    const data = answers.get(answerId)
+    if (!data) throw new UserError('plan', '파일이나 시트가 바뀌었어요. 다시 물어봐 주세요.')
+    return present(data, await runPlan(data, []))
   },
   async applyFixes(planId: number, fixes: Fix[]) {
     if (plan?.id !== planId) throw new UserError('plan', '계획이 바뀌었어요. 다시 요청해 주세요.')
@@ -270,21 +309,6 @@ const handlers: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async showSaved() { if (savedPath) shell.showItemInFolder(savedPath); return null },
 
-  async chat(messages: { role: 'user' | 'assistant'; content: string }[]) {
-    if (status.state !== 'ready') throw new UserError('ai', 'AI가 아직 준비되지 않았어요. 잠시 뒤 다시 시도해 주세요.')
-    // 최근 대화만 보낸다. 대략 글자 수로 AI가 읽을 수 있는 양을 넘지 않게 한다.
-    const recent: typeof messages = []
-    let size = 0
-    for (const m of messages.slice().reverse()) {
-      size += m.content.length
-      if (recent.length && size > 5000) break
-      recent.unshift(m)
-    }
-    if (recent[0]?.role === 'assistant') recent.shift()
-    if ((recent.at(-1)?.content.length ?? 0) > 6000) throw new UserError('long', '글이 너무 길어요. 6,000자 안으로 나눠서 넣어 주세요.')
-    await ai.stream([{ role: 'system', content: CHAT_SYSTEM }, ...recent], (text) => send('chat-text', text), beginJob())
-    return null
-  },
   async cancelAi() { job?.abort(); return null },
   async copyText(text: string) { clipboard.writeText(text); return null }
 }

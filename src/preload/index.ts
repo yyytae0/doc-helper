@@ -7,7 +7,7 @@ const listen = (name: string) => (fn: (value: unknown) => void) => {
   ipcRenderer.on(name, handler)
   return () => ipcRenderer.removeListener(name, handler)
 }
-const calls = ['setup', 'chooseModelFolder', 'installModel', 'cancelInstall', 'removeModel', 'aiStatus', 'restartAi', 'openFile', 'openSaved', 'readSheet', 'plan', 'applyFixes', 'save', 'showSaved', 'chat', 'cancelAi', 'copyText'] as const
+const calls = ['setup', 'chooseModelFolder', 'installModel', 'cancelInstall', 'removeModel', 'aiStatus', 'restartAi', 'openFile', 'openSaved', 'readSheet', 'closeFile', 'ask', 'answerToSheet', 'forgetChat', 'applyFixes', 'save', 'showSaved', 'cancelAi', 'copyText'] as const
 
 contextBridge.exposeInMainWorld('api', {
   ...Object.fromEntries(calls.map((name) => [name, call(name)])),

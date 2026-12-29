@@ -68,11 +68,24 @@ export interface Preview {
   warnings: string[]
 }
 
+export interface Answer {
+  /** 대화창에 크게 보여 줄 답. 코드가 계산한 값으로만 만든다. */
+  headline: string
+  basis: string[]
+  columns: string[]
+  rows: string[][]
+  totalRows: number
+  notes: string[]
+  canSave: boolean
+}
+
 export type RunResult =
+  | { kind: 'answer'; answer: Answer }
   | { kind: 'blocked'; reason: string; fixes: { id: Fix; label: string }[] }
   | { kind: 'ok'; preview: Preview; bytes: Uint8Array }
 
 const PREVIEW_ROWS = 200
+const ANSWER_ROWS = 50
 const FOOTER = /^(합\s*계|총\s*계|소\s*계|총\s*합|계|total|sum)\s*:?$/i
 const NEW_ROW = '<row>'
 const norm = (s: string) => s.normalize('NFKC').replace(/\s+/g, '').toLowerCase()
@@ -268,7 +281,7 @@ const typed = (value: string): Value => {
   return n !== null && String(n) === value.trim() ? n : value
 }
 
-export async function run(bytes: Uint8Array, sheetName: string, headerRow: number, operations: Operation[], fixes: Fix[] = []): Promise<RunResult> {
+export async function run(bytes: Uint8Array, sheetName: string, headerRow: number, operations: Operation[], fixes: Fix[] = [], asking = false): Promise<RunResult> {
   const book = await Workbook.load(bytes)
   await book.prepare(sheetName)
   if (fixes.includes('freezeFormulas')) {
@@ -279,6 +292,12 @@ export async function run(bytes: Uint8Array, sheetName: string, headerRow: numbe
   if (!sheet.lastRow) throw new PlanError('이 시트에는 데이터가 없어요.')
   const warnings: string[] = []
   const inData = (m: SheetData['merges'][number]) => m.toRow >= headerRow
+  if (asking) {
+    // 질문은 읽기만 하므로 묻지 않고 합쳐진 칸을 채워서 센다.
+    if (sheet.merges.some(inData)) { fixes = [...fixes, 'unmerge']; warnings.push('합쳐진 칸은 모든 줄에 같은 값이 있는 것으로 보고 계산했어요.') }
+    const missing = [...sheet.rows.values()].flatMap((r) => r.cells).filter((c) => c?.formula && c.v === null).length
+    if (missing) return { kind: 'blocked', reason: `계산 결과가 저장되지 않은 수식이 ${missing}개 있어 정확히 답할 수 없어요. 엑셀에서 파일을 열어 저장한 뒤 다시 시도해 주세요.`, fixes: [] }
+  }
   if (fixes.includes('unmerge')) {
     for (const m of sheet.merges.filter(inData)) {
       const source = sheet.rows.get(m.fromRow)?.cells[m.fromCol]
@@ -382,6 +401,12 @@ export async function run(bytes: Uint8Array, sheetName: string, headerRow: numbe
         effect = `${before - after}행 삭제, ${after}행 남음`
         warn = after === 0 || after === before
         if (after === 0) warnings.push('조건에 맞는 행이 없어 모든 행이 삭제돼요. 조건을 확인해 주세요.')
+        break
+      }
+      case 'limit': {
+        const before = real()
+        table.rows = table.rows.filter((r) => r.cells.some((c) => !isEmpty(c))).slice(0, op.count)
+        effect = `${before - table.rows.length}행 삭제, ${table.rows.length}행 남음`
         break
       }
       case 'dedupe': {
@@ -575,6 +600,7 @@ export async function run(bytes: Uint8Array, sheetName: string, headerRow: numbe
           if (bucket) bucket.push(row)
           else buckets.set(key, [row])
         }
+        if (!groups.length && !buckets.size) buckets.set('', []) // 하나도 없으면 0건이라고 답한다
         let bad = 0
         const head = book.styles.patch(0, { bold: true, fill: 'E3ECF7', border: true })
         const cellStyle = book.styles.patch(0, { border: true })
@@ -589,6 +615,7 @@ export async function run(bytes: Uint8Array, sheetName: string, headerRow: numbe
             }),
             ...metrics.map((m) => {
               if (m.fn === 'count') return newCell(rows.length, cellStyle)
+              if (m.fn === 'count_distinct') return newCell(new Set(rows.map((r) => text(r.cells[m.c]).normalize('NFKC').trim()).filter(Boolean)).size, cellStyle)
               const values = rows.flatMap((r) => {
                 const n = numeric(r.cells[m.c])
                 if (n === null && !isEmpty(r.cells[m.c])) bad++
@@ -634,7 +661,29 @@ export async function run(bytes: Uint8Array, sheetName: string, headerRow: numbe
         effect = '서식 적용'
         break
     }
-    steps.push({ text: describe(op), effect, ...(warn && { warn }) })
+    steps.push({ text: describe(op, asking), effect, ...(warn && { warn }) })
+  }
+
+  if (asking) {
+    const rows = table.rows.filter((r) => r.cells.some((c) => !isEmpty(c)))
+    const grouped = table !== main
+    const show = (cell: Cell | undefined) => (grouped && typeof cell?.v === 'number' && !cell.date ? cell.v.toLocaleString('ko-KR', { maximumFractionDigits: 10 }) : display(cell, book))
+    const last = operations.findLast((o) => o.type === 'aggregate')
+    const single = grouped && last?.type === 'aggregate' && !last.group_by.length && rows.length === 1
+    const headline = single
+      ? last.metrics.map((m, i) => { const v = show(rows[0].cells[i]); return m.fn === 'count' ? `${v}건` : `${metricName(m)} ${v || '계산할 값이 없어요'}` }).join(', ')
+      : rows.length ? (grouped ? `${rows.length.toLocaleString()}개 항목으로 나눴어요` : `${rows.length.toLocaleString()}줄을 찾았어요`) : '조건에 맞는 줄이 없어요'
+    if (operations.some((o) => o.type === 'aggregate' && o.metrics.some((m) => m.fn === 'count'))) warnings.push('건수는 줄 수예요. 같은 사람이 여러 줄에 있으면 따로 세요.')
+    for (const s of steps) if (s.warn && !/^0행|남음$/.test(s.effect)) warnings.push(s.effect)
+    return {
+      kind: 'answer',
+      answer: {
+        headline, basis: steps.filter((_, i) => operations[i].type !== 'select_columns').map((s) => s.text), notes: [...new Set(warnings.filter((w) => !w.includes('삭제돼요')))], canSave: grouped,
+        columns: single ? [] : table.columns.map((c) => c.name),
+        rows: single ? [] : rows.slice(0, ANSWER_ROWS).map((r) => table.columns.map((_, i) => show(r.cells[i]))),
+        totalRows: rows.length
+      }
+    }
   }
 
   // 원래 자리에서 움직인 행이나 열이 있는지 결과로 판단한다.

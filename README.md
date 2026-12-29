@@ -1,6 +1,6 @@
 # 문서도우미 (DocHelper)
 
-병원 PC 안에서만 동작하는 엑셀·문서 도우미. 한국어로 요청하면 AI가 작업 계획을 만들고, 앱이 미리보기를 거쳐 새 엑셀 파일로 저장한다.
+병원 PC 안에서만 동작하는 엑셀·문서 도우미. 한 대화창에서 엑셀 내용을 묻고(“내과 환자 몇 명이야?”), 고치고, 글쓰기를 맡긴다. AI는 작업 계획만 만들고 계산과 수정은 앱이 한다. 질문은 파일을 바꾸지 않으며, 수정은 미리보기를 거쳐 새 파일로 저장한다.
 
 **내려받기**: [Windows](https://github.com/yyytae0/doc-helper/releases/latest/download/DocHelper-Setup.exe) · [Mac (Apple Silicon)](https://github.com/yyytae0/doc-helper/releases/latest/download/DocHelper-mac.dmg)
 
@@ -21,7 +21,7 @@ npm test           # 엑셀 처리와 계획 검사 테스트
 
 | 명령 | 하는 일 |
 |---|---|
-| `npm run eval -- standard --set final` | 모델 정확도 측정. `light` 또는 `standard`, `main`·`holdout`·`used`·`final`, `--cpu` |
+| `npm run eval -- standard --set final` | 모델 정확도 측정. `light` 또는 `standard`, `main`·`holdout`·`used`·`questions`·`followups`·`final`, `--cpu` |
 | `npm run licenses` | 오픈소스 라이선스 문서 모으기 (의존성을 바꾼 뒤 실행) |
 | `npm run dist:win`, `npm run dist:mac` | 설치 파일 만들기. 하나만 다시 만들어도 `dist`의 다른 파일은 남는다 |
 | `npm run usb` | `dist/usb/DocHelper`에 USB용 폴더 만들기 |

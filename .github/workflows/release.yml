@@ -34,6 +34,14 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           node tests/e2e-extra.mjs $work $env:APP
           if ($LASTEXITCODE) { exit 1 }
+      - name: 덮어 설치(업데이트)해도 AI 파일이 남는지 확인
+        shell: pwsh
+        run: |
+          $data = "$env:APPDATA\hospital-doc-helper"
+          New-Item -ItemType Directory -Force "$data\models" | Out-Null
+          Set-Content "$data\models\x.gguf" 'x'
+          Start-Process dist/DocHelper-Setup.exe -ArgumentList '/S' -Wait
+          if (-not (Test-Path $env:APP) -or -not (Test-Path "$data\models\x.gguf")) { throw '업데이트 뒤 파일이 사라졌습니다' }
       - name: 삭제하면 AI 파일도 지워지는지 확인
         shell: pwsh
         run: |

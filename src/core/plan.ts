@@ -19,6 +19,7 @@ const match = z.enum(['all', 'any'])
 const RawOperation = z.union([
   z.object({ type: z.literal('sort'), keys: z.array(z.object({ column: name, order: z.enum(['asc', 'desc']) })).min(1).max(5) }),
   z.object({ type: z.literal('filter'), action: z.enum(['keep', 'remove']), match, conditions }),
+  z.object({ type: z.literal('limit'), count: z.int().min(1).max(1000) }),
   z.object({ type: z.literal('dedupe'), columns: names, keep: z.enum(['first', 'last']) }),
   z.object({ type: z.literal('delete_columns'), columns: names }),
   z.object({ type: z.literal('select_columns'), columns: names }),
@@ -39,14 +40,14 @@ const RawOperation = z.union([
     type: z.literal('aggregate'),
     group_by: z.array(name).max(4),
     where: z.array(RawCondition).max(8),
-    metrics: z.array(z.object({ fn: z.enum(['count', 'sum', 'average', 'min', 'max']), column: z.string().max(100) })).min(1).max(8)
+    metrics: z.array(z.object({ fn: z.enum(['count', 'count_distinct', 'sum', 'average', 'min', 'max']), column: z.string().max(100) })).min(1).max(8)
   }),
   z.object({ type: z.literal('highlight'), color: z.enum(['yellow', 'red', 'green', 'blue']), match, conditions }),
   z.object({ type: z.literal('style'), bold_header: z.boolean(), borders: z.boolean(), auto_width: z.boolean(), freeze_header: z.boolean() })
 ])
 
 const RawReply = z.object({
-  status: z.enum(['ok', 'ask', 'unsupported', 'medical']),
+  status: z.enum(['edit', 'answer', 'write', 'ask', 'unsupported', 'medical']),
   message: z.string().max(300),
   operations: z.array(RawOperation).max(10)
 })
@@ -80,13 +81,18 @@ const OPS: Record<Condition['op'], (v: string) => string> = {
 const q = (list: string[]) => list.map((n) => `‘${n}’`).join(', ')
 const where = (list: Condition[], how: 'all' | 'any') =>
   list.map((c) => `‘${c.column}’ 값이 ${OPS[c.op](c.value)}`).join(how === 'all' ? ' 동시에 ' : ' 또는 ')
-const FN = { count: '건수', sum: '합계', average: '평균', min: '최솟값', max: '최댓값' }
+const FN = { count: '건수', count_distinct: '종류 수', sum: '합계', average: '평균', min: '최솟값', max: '최댓값' }
 export const metricName = (m: { fn: keyof typeof FN; column: string }) => (m.fn === 'count' ? FN.count : `${m.column} ${FN[m.fn]}`)
 export const COLORS = { yellow: ['노란색', 'FFF2A8'], red: ['빨간색', 'FFC9C9'], green: ['초록색', 'CFEFD3'], blue: ['파란색', 'CFE3FF'] } as const
 
-/** 실제로 실행할 내용을 그대로 설명한다. AI가 쓴 문장이 아니다. */
-export function describe(op: Operation): string {
+/** 실제로 실행할 내용을 그대로 설명한다. AI가 쓴 문장이 아니다. asking이면 파일을 고치지 않는 질문의 근거로 쓴다. */
+export function describe(op: Operation, asking = false): string {
+  if (asking && op.type === 'filter') return `${where(op.conditions, op.match)} 줄${op.action === 'keep' ? '만 골랐어요' : '은 뺐어요'}`
+  if (asking && op.type === 'aggregate') {
+    return `${op.where.length ? `${where(op.where, 'all')} 줄만 골라 ` : ''}${op.group_by.length ? `${q(op.group_by)}별로 ` : ''}${op.metrics.map(metricName).join(', ')}를 구했어요`
+  }
   switch (op.type) {
+    case 'limit': return `위에서부터 ${op.count}줄만 남기기`
     case 'sort': return `${op.keys.map((k) => `‘${k.column}’ ${k.order === 'asc' ? '오름차순(작은 값·과거·가나다 먼저)' : '내림차순(큰 값·최근 먼저)'}`).join(', 그다음 ')}으로 정렬`
     case 'filter': return `${where(op.conditions, op.match)} 행${op.action === 'keep' ? '만 남기고 나머지 삭제' : ' 삭제'}`
     case 'dedupe': return `${q(op.columns)} 값이 같은 행은 ${op.keep === 'first' ? '맨 위' : '맨 아래'} 하나만 남기고 삭제`

@@ -13,7 +13,7 @@ const make = (csv: string) => csvToXlsx(new TextEncoder().encode(csv))
 
 async function ok(bytes: Uint8Array, sheet: string, header: number, ops: Operation[], fixes: Fix[] = []) {
   const result = await run(bytes, sheet, header, ops, fixes)
-  if (result.kind !== 'ok') throw new Error(result.reason)
+  if (result.kind !== 'ok') throw new Error(result.kind === 'blocked' ? result.reason : result.kind)
   return result
 }
 async function grid(bytes: Uint8Array, sheet = 'Sheet1') {
@@ -85,6 +85,22 @@ describe('작업', () => {
     expect(await grid(result.bytes, '집계')).toEqual([['과', '건수', '금액 합계'], ['내과', '3', '600'], ['외과', '1', '1000']])
     expect(await grid(result.bytes)).toEqual(await grid(source))
     expect(result.preview.stats).toMatchObject({ removedRows: 0, changedCells: 0 })
+  })
+  it('질문은 파일을 만들지 않고 코드가 센 값으로 답한다', async () => {
+    const ask = async (bytes: Uint8Array, sheet: string, header: number, ...ops: Operation[]) => {
+      const r = await run(bytes, sheet, header, ops, [], true)
+      if (r.kind !== 'answer') throw new Error(r.kind === 'blocked' ? r.reason : r.kind)
+      return r.answer
+    }
+    const source = await make(csv)
+    const count = (value: string): Operation => ({ type: 'aggregate', group_by: [], where: [{ column: '과', op: 'equals', value }], metrics: [{ fn: 'count', column: '' }] })
+    expect(await ask(source, 'Sheet1', 1, count('내과'))).toMatchObject({ headline: '3건', basis: ['‘과’ 값이 “내과”인 줄만 골라 건수를 구했어요'] })
+    expect((await ask(source, 'Sheet1', 1, count('안과'))).headline).toBe('0건')
+    expect((await ask(source, 'Sheet1', 1, { type: 'aggregate', group_by: [], where: [], metrics: [{ fn: 'count_distinct', column: '번호' }, { fn: 'sum', column: '금액' }] })).headline).toBe('번호 종류 수 3, 금액 합계 1,600')
+    expect(await ask(source, 'Sheet1', 1, { type: 'sort', keys: [{ column: '금액', order: 'desc' }] }, { type: 'limit', count: 1 }, { type: 'select_columns', columns: ['이름', '금액'] })).toMatchObject({ rows: [['가', '1000']], totalRows: 1, canSave: false })
+    // 합쳐진 칸 아래의 빈칸도 같은 병동으로 센다
+    expect((await ask(file('복잡한파일.xlsx'), '표', 1, { type: 'aggregate', group_by: [], where: [{ column: '병동', op: 'equals', value: '3병동' }], metrics: [{ fn: 'count', column: '' }] })).headline).toBe('2건')
+    await expect(ask(file('재고.xlsx'), '재고', 1, { type: 'aggregate', group_by: [], where: [], metrics: [{ fn: 'sum', column: '금액' }] })).rejects.toThrow('저장되지 않은 수식')
   })
   it('없는 열, 잘못된 비교는 거절한다', async () => {
     await expect(act(csv, { type: 'delete_columns', columns: ['주민번호'] })).rejects.toThrow('찾을 수 없어요')

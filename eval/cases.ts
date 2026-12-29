@@ -7,7 +7,11 @@ export interface Case {
   ask: string
   /** 정답 작업. blocked는 수식 때문에 확인을 받아야 하는 작업이다.
    * 모델의 작업과 글자가 달라도 결과 표가 같으면 정답이다. */
-  want: Operation[] | 'blocked' | 'ask' | 'unsupported' | 'medical'
+  want: Operation[] | 'blocked' | 'ask' | 'unsupported' | 'medical' | 'write'
+  /** 질문인지 수정인지까지 맞아야 하는 요청 */
+  mode?: 'answer' | 'edit'
+  /** 앞서 나눈 대화 */
+  earlier?: { request: string; status: 'answer' | 'edit'; operations: Operation[] }[]
 }
 const P = { file: '환자명단.xlsx', sheet: '환자명단', header: 3 }
 const S = { file: '재고.xlsx', sheet: '재고', header: 1 }
@@ -91,11 +95,7 @@ export const used: Case[] = [
   { ...P, ask: '내과랑 외과만 남기고 성별 열은 없애고 이름순 정렬', want: [{ type: 'filter', action: 'keep', match: 'any', conditions: [eq('진료과', '내과'), eq('진료과', '외과')] }, { type: 'delete_columns', columns: ['성별'] }, { type: 'sort', keys: [{ column: '성명', order: 'asc' }] }] },
   { ...P, ask: '진료과랑 성별로 나눠서 인원 세줘', want: [{ type: 'aggregate', group_by: ['진료과', '성별'], where: [], metrics: [{ fn: 'count', column: '' }] }] },
   { ...P, ask: '오래된 사람들 정리해줘', want: 'ask' },
-  { ...S, ask: '이 표로 막대그래프 그려줘', want: 'unsupported' }
-]
-
-/** 안내문과 검사를 다 고친 뒤 결과를 재는 요청. 이 결과를 보고 고치면 used로 옮기고 새로 만들어야 한다. */
-export const final: Case[] = [
+  { ...S, ask: '이 표로 막대그래프 그려줘', want: 'unsupported' },
   { ...P, ask: '정형외과 환자들만 볼래', want: [{ type: 'filter', action: 'keep', match: 'all', conditions: [eq('진료과', '정형외과')] }] },
   { ...P, ask: '진료과 열을 등록번호 앞으로 옮겨줘', want: [{ type: 'move_column', column: '진료과', position: 'before', target: '등록번호' }] },
   { ...P, ask: '입원일이 12월 10일 이후인 사람만 남겨줘', want: [{ type: 'filter', action: 'keep', match: 'all', conditions: [{ column: '입원일', op: 'gte', value: '2026-12-10' }] }] },
@@ -108,4 +108,49 @@ export const final: Case[] = [
   { ...W, ask: '병동 먼저, 그 안에서 날짜 빠른 순으로 정렬', want: [{ type: 'sort', keys: [{ column: '병동', order: 'asc' }, { column: '날짜', order: 'asc' }] }] },
   { ...S, ask: '재고가 최소수량보다 적은 것만 뽑아줘', want: [{ type: 'filter', action: 'keep', match: 'all', conditions: [{ column: '재고', op: 'lt', value: '최소수량' }] }] },
   { ...P, ask: '이 파일이랑 지난달 파일 합쳐줘', want: 'unsupported' }
+]
+
+const A = (group_by: string[], where: { column: string; op: 'equals' | 'gte' | 'lt' | 'is_empty' | 'is_not_empty' | 'starts_with'; value: string }[], fn: 'count' | 'sum' | 'average' | 'max' | 'min' | 'count_distinct' = 'count', column = ''): Operation[] => [{ type: 'aggregate', group_by, where, metrics: [{ fn, column }] }]
+const top = (column: string, order: 'asc' | 'desc', count: number, columns: string[]): Operation[] => [{ type: 'sort', keys: [{ column, order }] }, { type: 'limit', count }, { type: 'select_columns', columns }]
+
+/** 질문과 글쓰기. 안내문을 고칠 때 참고한다. */
+export const questions: Case[] = [
+  { ...P, mode: 'answer', ask: '내과 환자 몇 명이야?', want: A([], [eq('진료과', '내과')]) },
+  { ...P, mode: 'answer', ask: '총 몇 줄이야', want: A([], []) },
+  { ...P, mode: 'answer', ask: '아직 퇴원 안 한 사람이 몇 명 있어?', want: A([], [{ column: '퇴원일', op: 'is_empty', value: '' }]) },
+  { ...P, mode: 'answer', ask: '진료과별로 몇 명씩 있어?', want: A(['진료과'], []) },
+  { ...P, mode: 'answer', ask: '본인부담금 평균이 얼마인지 궁금해', want: A([], [], 'average', '본인부담금') },
+  { ...P, mode: 'answer', ask: '12월에 입원한 사람은 몇 명이지?', want: A([], [{ column: '입원일', op: 'gte', value: '2026-12-01' }, { column: '입원일', op: 'lt', value: '2027-01-01' }]) },
+  { ...P, mode: 'answer', ask: '중복 빼면 등록번호가 몇 개야?', want: A([], [], 'count_distinct', '등록번호') },
+  { ...W, mode: 'answer', ask: '3병동 나이트 근무는 몇 번이야?', want: A([], [eq('병동', '3병동'), eq('근무', 'N')]) },
+  { ...W, mode: 'answer', ask: '근무시간 다 합치면 얼마야', want: A([], [], 'sum', '근무시간') },
+  { ...P, ask: '직원 회식 안내문 써줘', want: 'write' },
+  { ...P, ask: '엑셀에서 두 열을 합치는 수식 알려줘', want: 'write' },
+  { ...W, ask: '이 문장 공손하게 바꿔줘: 내일까지 근무표 내세요', want: 'write' },
+  { ...P, ask: '이 환자들 상태가 어떤지 평가해줘', want: 'medical' }
+]
+
+/** 이어지는 대화 */
+export const followups: Case[] = [
+  { ...P, mode: 'answer', ask: '그중 여자는?', want: A([], [eq('진료과', '내과'), eq('성별', '여')]), earlier: [{ request: '내과 환자 몇 명이야?', status: 'answer', operations: A([], [eq('진료과', '내과')]) }] },
+  { ...P, mode: 'answer', ask: '그럼 외과는?', want: A([], [eq('진료과', '외과')]), earlier: [{ request: '내과 환자 몇 명이야?', status: 'answer', operations: A([], [eq('진료과', '내과')]) }] },
+  { ...P, mode: 'edit', ask: '연락처 형식 통일해줘', want: [{ type: 'format_phone', columns: ['연락처'] }], earlier: [{ request: '내과 환자 몇 명이야?', status: 'answer', operations: A([], [eq('진료과', '내과')]) }] },
+  { ...P, mode: 'edit', ask: '거기에 이름순 정렬도 해줘', want: [{ type: 'filter', action: 'keep', match: 'all', conditions: [eq('진료과', '내과')] }, { type: 'sort', keys: [{ column: '성명', order: 'asc' }] }], earlier: [{ request: '내과만 남겨줘', status: 'edit', operations: [{ type: 'filter', action: 'keep', match: 'all', conditions: [eq('진료과', '내과')] }] }] },
+  { ...P, ask: '방금 결과로 원장님께 보고할 문장 써줘', want: 'write', earlier: [{ request: '진료과별로 몇 명이야?', status: 'answer', operations: A(['진료과'], []) }] }
+]
+
+/** 다 고친 뒤 결과를 재는 요청. 이 결과를 보고 고치면 used로 옮기고 새로 만들어야 한다. */
+export const final: Case[] = [
+  { ...P, mode: 'answer', ask: '정형외과에 여자 환자가 몇 명이나 돼?', want: A([], [eq('진료과', '정형외과'), eq('성별', '여')]) },
+  { ...P, mode: 'answer', ask: '본인부담금 제일 많이 낸 사람 3명 이름이랑 금액 알려줘', want: top('본인부담금', 'desc', 3, ['성명', '본인부담금']) },
+  { ...P, mode: 'answer', ask: '성별로 인원이 어떻게 돼?', want: A(['성별'], []) },
+  { ...P, mode: 'answer', ask: '소아과 본인부담금은 다 합쳐서 얼마야?', want: A([], [eq('진료과', '소아과')], 'sum', '본인부담금') },
+  { ...W, mode: 'answer', ask: '홍길동은 총 몇 시간 일했어?', want: A([], [eq('이름', '홍길동')], 'sum', '근무시간') },
+  { ...W, mode: 'answer', ask: '12월 3일에 근무한 사람이 몇 명이야', want: A([], [eq('날짜', '2026-12-03')]) },
+  { ...P, mode: 'edit', ask: '외과 환자는 지우고 등록번호 순으로 정렬해줘', want: [{ type: 'filter', action: 'remove', match: 'all', conditions: [eq('진료과', '외과')] }, { type: 'sort', keys: [{ column: '등록번호', order: 'asc' }] }] },
+  { ...P, mode: 'edit', ask: '성별 칸 삭제해줘', want: [{ type: 'delete_columns', columns: ['성별'] }] },
+  { ...W, mode: 'edit', ask: '근무시간 많은 순으로 정렬', want: [{ type: 'sort', keys: [{ column: '근무시간', order: 'desc' }] }] },
+  { ...P, ask: '면회 시간 변경 공지문 하나 써줘', want: 'write' },
+  { ...W, ask: '엑셀 틀 고정은 어떻게 해?', want: 'write' },
+  { ...P, mode: 'answer', ask: '그럼 남자만 세면?', want: A([], [{ column: '퇴원일', op: 'is_empty', value: '' }, eq('성별', '남')]), earlier: [{ request: '퇴원일 비어있는 사람 몇 명이야?', status: 'answer', operations: A([], [{ column: '퇴원일', op: 'is_empty', value: '' }]) }] }
 ]

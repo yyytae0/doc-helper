@@ -1,7 +1,7 @@
 # 병원용 오프라인 AI 문서 도우미: 개발 계획서
 
 - 작성일: 2026-12-29
-- 상태: 앱 개발 완료, Windows 실제 PC 시험과 병원 승인 전
+- 상태: 앱 개발과 Windows 자동 시험 완료, 실제 병원 PC 시험과 승인 전
 - 작업 목록과 진행 상태: [TASKS.md](TASKS.md)
 - 병원에 확인할 내용: [HOSPITAL-CHECK.md](HOSPITAL-CHECK.md)
 

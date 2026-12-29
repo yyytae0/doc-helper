@@ -1,0 +1,78 @@
+name: 빌드와 시험
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run assets -- engine
+      - run: npm test
+      - run: npm run dist:win
+      - name: 설치
+        shell: pwsh
+        run: |
+          Start-Process dist/DocHelper-Setup.exe -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter DocHelper.exe | Select-Object -First 1
+          if (-not $exe) { throw '설치되지 않았습니다' }
+          "APP=$($exe.FullName)" >> $env:GITHUB_ENV
+          $exe.FullName
+      - name: 실제 앱 시험 (AI 내려받기, 한글 경로)
+        shell: pwsh
+        run: |
+          $work = "$env:RUNNER_TEMP\시험 폴더"
+          node tests/e2e.mjs $work light $env:APP
+          if ($LASTEXITCODE) { exit 1 }
+          node tests/e2e-extra.mjs $work $env:APP
+          if ($LASTEXITCODE) { exit 1 }
+      - name: 삭제하면 AI 파일도 지워지는지 확인
+        shell: pwsh
+        run: |
+          $data = "$env:APPDATA\hospital-doc-helper"
+          New-Item -ItemType Directory -Force "$data\models" | Out-Null
+          Set-Content "$data\models\x.gguf" 'x'
+          $un = Get-ChildItem (Split-Path $env:APP) -Filter 'Uninstall*.exe' | Select-Object -First 1
+          Start-Process $un.FullName -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 30 -and ((Test-Path $env:APP) -or (Test-Path $data)); $i++) { Start-Sleep 1 }
+          if ((Test-Path $env:APP) -or (Test-Path $data)) { throw '삭제되지 않은 파일이 있습니다' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-screens, path: '${{ runner.temp }}/시험 폴더/*.png' }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/DocHelper-Setup.exe }
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run assets -- engine
+      - run: npm test
+      - run: npm run dist:mac
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: dist/DocHelper-mac.dmg }
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: files }
+      - run: |
+          cd files && sha256sum windows/*.exe mac/*.dmg | sed 's# .*/# #' > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" windows/*.exe mac/*.dmg SHA256SUMS.txt --title "문서도우미 $GITHUB_REF_NAME" --notes-file ../docs/RELEASE-NOTES.md
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }

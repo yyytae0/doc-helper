@@ -1,0 +1,41 @@
+{
+  "name": "hospital-doc-helper",
+  "version": "0.1.0",
+  "private": true,
+  "description": "인터넷 없이 쓰는 엑셀·문서 도우미",
+  "author": "문서도우미",
+  "type": "module",
+  "main": "out/main/index.js",
+  "scripts": {
+    "assets": "node scripts/fetch-assets.mjs",
+    "dev": "electron-vite dev",
+    "build": "npm run typecheck && electron-vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "usb": "node scripts/make-usb.mjs",
+    "eval": "tsx eval/run.ts",
+    "licenses": "node scripts/licenses.mjs"
+  },
+  "dependencies": {
+    "jszip": "^3.10.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "playwright-core": "^1.66.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,33 @@
+appId: kr.dochelper.app
+productName: DocHelper # 한글 이름을 쓰면 Mac에서 시작하자마자 종료된다
+copyright: ''
+directories: { output: dist, buildResources: build }
+files: ['out/**', 'package.json', '!**/*.map']
+extraResources:
+  - { from: resources/licenses, to: licenses }
+npmRebuild: false
+publish: null # 자동 업데이트를 쓰지 않는다
+electronLanguages: [ko, en]
+win:
+  target: [{ target: nsis, arch: x64 }]
+  executableName: DocHelper
+  extraResources: [{ from: vendor/engine/win-x64, to: engine }]
+nsis:
+  artifactName: DocHelper-Setup.exe # 이름이 같아야 최신 버전 링크가 유지된다
+  oneClick: false
+  perMachine: false # 관리자 비밀번호 없이 설치한다
+  allowElevation: false
+  allowToChangeInstallationDirectory: false
+  installerLanguages: [ko_KR]
+  language: '1042'
+  shortcutName: 문서도우미
+  createDesktopShortcut: always
+  include: build/installer.nsh
+mac:
+  target: [{ target: dmg, arch: arm64 }]
+  artifactName: DocHelper-mac.dmg
+  category: public.app-category.productivity
+  identity: '-' # 개발자 인증서가 없어 임시 서명만 한다
+  hardenedRuntime: false
+  minimumSystemVersion: '13.3'
+  extraResources: [{ from: vendor/engine/mac-arm64, to: engine }]

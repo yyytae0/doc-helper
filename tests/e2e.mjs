@@ -1,0 +1,78 @@
+// 빌드한 앱을 실제로 실행해 설치부터 저장까지 확인한다. 사용법: node tests/e2e.mjs <작업 폴더> [모델 id]
+import { execSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { join } from 'node:path'
+import { _electron } from 'playwright-core'
+
+const root = join(import.meta.dirname, '..')
+const [work, id = 'light', executable] = process.argv.slice(2)
+mkdirSync(join(work, 'files'), { recursive: true })
+const input = join(work, 'files', '환자명단.xlsx')
+copyFileSync(join(root, 'tests/fixtures/환자명단.xlsx'), input)
+const hash = () => createHash('sha256').update(readFileSync(input)).digest('hex')
+const before = hash()
+const app = await _electron.launch({ args: [...(executable ? [] : [root]), `--user-data-dir=${join(work, 'data')}`], ...(executable && { executablePath: executable }) })
+const page = await app.firstWindow()
+const problems = []
+page.on('console', (m) => m.type() === 'error' && problems.push(m.text()))
+page.on('pageerror', (e) => problems.push(String(e)))
+const shot = (name) => page.screenshot({ path: join(work, `${name}.png`) })
+const step = (name) => console.log(`${(performance.now() / 1000).toFixed(1)}s ${name}`)
+try {
+  const install = page.getByRole('button', { name: /설치하기/ })
+  await page.locator('.setup, .drop').first().waitFor()
+  if (await install.count()) {
+    if (executable && existsSync(join(root, 'dist/usb'))) { // USB 폴더가 없으면 인터넷에서 받는다
+      await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, join(root, 'dist/usb'))
+      await page.getByRole('button', { name: 'USB 폴더 직접 고르기' }).click()
+      await page.getByText('USB에서 설치 파일을 찾았어요').first().waitFor()
+    }
+    await shot('1-setup')
+    await page.locator(`.model:has-text("${id === 'light' ? '가벼움' : '표준'}")`).click()
+    await install.click()
+  }
+  await page.locator('.drop').waitFor({ timeout: 1_500_000 })
+  await page.locator('.status.ready').waitFor({ timeout: 300_000 })
+  step('AI 준비')
+  if (process.platform === 'win32') {
+    const ps = (script) => execSync(`powershell -NoProfile -Command "${script}"`, { encoding: 'utf8' }).trim()
+    console.log('런타임 위치:\n' + ps("(Get-Process llama-server).Modules | Where-Object ModuleName -match 'vcruntime|msvcp' | ForEach-Object FileName"))
+    const outside = ps("$ids = (Get-Process DocHelper,llama-server).Id; Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess -and $_.State -eq 'Established' -and $_.RemoteAddress -notin '127.0.0.1','::1' } | ForEach-Object { $_.RemoteAddress }")
+    console.log('설치 뒤 외부 연결:', outside || '없음')
+  }
+  await shot('2-empty')
+  await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, input)
+  await page.getByRole('button', { name: '파일 고르기' }).click()
+  await page.locator('.head').waitFor()
+  await shot('3-open')
+  await page.getByLabel('엑셀 정리 요청').fill('등록번호 중복 지우고 연락처 형식 맞추고 입원일 최신순으로 정렬해줘')
+  await page.getByRole('button', { name: '미리보기' }).click()
+  await page.locator('.preview').waitFor({ timeout: 300_000 })
+  step('미리보기')
+  await shot('4-preview')
+  const agree = page.getByLabel('확인했어요')
+  if (await agree.count()) await agree.check()
+  await page.getByRole('button', { name: '새 파일로 저장' }).click()
+  await page.locator('.done h2').waitFor()
+  await shot('5-saved')
+  step(`저장: ${readdirSync(join(work, 'files')).join(', ')}`)
+  if (hash() !== before) throw new Error('원본이 바뀌었다')
+  await page.getByRole('button', { name: '문서 도움' }).click()
+  await page.getByLabel('질문').fill('12월 직원 회의 안내문을 세 줄로 써줘. 날짜는 비워줘')
+  await page.getByRole('button', { name: '보내기' }).click()
+  await page.getByRole('button', { name: '복사' }).waitFor({ timeout: 300_000 })
+  await shot('6-chat')
+  step('문서 도움')
+  const outside = await page.evaluate(() => fetch('https://example.com').then(() => '열림', () => '막힘'))
+  console.log('화면에서 외부 접속:', outside)
+  await page.getByRole('button', { name: 'AI 설정' }).click()
+  await shot('7-settings')
+  console.log(await page.locator('.setup .note').allInnerTexts())
+  console.log('앱 로그:\n' + readFileSync(join(work, 'data/app.log'), 'utf8'))
+  console.log('화면 오류:', problems.filter((p) => !p.includes('example.com')))
+} catch (error) {
+  await shot('error')
+  console.log('실패:', error, problems)
+  process.exitCode = 1
+} finally { await app.close() }

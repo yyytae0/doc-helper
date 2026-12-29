@@ -1,0 +1,30 @@
+{
+  "models": [
+    {
+      "id": "light",
+      "label": "가벼움",
+      "description": "사양이 낮은 컴퓨터용. 요청을 잘못 알아듣는 일이 더 많으니 짧게 나눠 요청하고 미리보기를 꼭 확인하세요.",
+      "modelName": "Qwen3.5-4B",
+      "file": "Qwen3.5-4B-Q4_K_M.gguf",
+      "size": 2740937888,
+      "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf",
+      "minMemoryGB": 8,
+      "recommendedMemoryGB": 8,
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "standard",
+      "label": "표준",
+      "description": "요청을 더 잘 이해해요. 메모리가 넉넉한 컴퓨터에 알맞아요.",
+      "modelName": "Qwen3.5-9B",
+      "file": "Qwen3.5-9B-Q4_K_M.gguf",
+      "size": 5680522464,
+      "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+      "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-Q4_K_M.gguf",
+      "minMemoryGB": 12,
+      "recommendedMemoryGB": 16,
+      "license": "Apache-2.0"
+    }
+  ]
+}

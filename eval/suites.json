@@ -1,0 +1,16 @@
+{
+  "docs": [
+    { "script": "documents.ts", "args": "--set docs --to 11" },
+    { "script": "documents.ts", "args": "--set docs --from 11" }
+  ],
+  "docsFinal": [{ "script": "documents.ts", "args": "--set docsFinal" }],
+  "excel": [
+    { "script": "run.ts", "args": "--set main --to 16" },
+    { "script": "run.ts", "args": "--set main --from 16" },
+    { "script": "run.ts", "args": "--set used" },
+    { "script": "run.ts", "args": "--set holdout" },
+    { "script": "run.ts", "args": "--set questions" },
+    { "script": "run.ts", "args": "--set followups" },
+    { "script": "injection.ts", "args": "" }
+  ]
+}

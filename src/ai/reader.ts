@@ -1,0 +1,123 @@
+// 글 문서를 읽고 답한다. 근거는 AI가 쓴 글이 아니라 AI가 고른 번호의 원문을 그대로 보여 준다.
+import { z } from 'zod'
+import type { Doc } from '../core/document'
+import { DOC_ANSWER_SYSTEM, DOC_NOTE_SYSTEM, DOC_WRITE_SYSTEM } from '../core/prompt'
+import type { LlamaServer, Message } from './llama'
+
+/** 이보다 짧은 문서는 통째로 읽힌다. */
+export const WHOLE_CHARS = 2500
+const PART_CHARS = 2400
+const MAX_PARTS = 10
+
+const Reply = z.object({ status: z.enum(['answer', 'not_found', 'medical', 'other']), lines: z.array(z.int()).max(6), answer: z.string() })
+const schema = z.toJSONSchema(Reply)
+
+export interface DocAnswer {
+  status: z.infer<typeof Reply>['status']
+  answer: string
+  /** 근거가 된 원문 줄 번호. 0부터 */
+  lines: number[]
+  notes: string[]
+}
+
+const size = (lines: Doc['lines']) => lines.reduce((sum, l) => sum + l.text.length + 6, 0)
+const numbered = (doc: Doc, picks: number[]) => picks.map((i) => `[${i + 1}] ${doc.lines[i].text}`).join('\n')
+const all = (doc: Doc) => doc.lines.map((_, i) => i)
+
+/** 글을 새로 쓰거나 전체를 요약해 달라는 요청인지 본다. 아니면 문서에서 답을 찾는 질문이다. */
+export const wantsWriting = (request: string) => /요약|간추|추려|다듬|번역|핵심|줄여|정리해|정리 해|작성|(바꿔|고쳐|만들어|써|적어) ?(줘|주세요|줄래|봐)|안내문|초안/.test(request)
+/** 문서 전체의 글을 하나하나 옮겨야 해서 긴 문서에는 할 수 없는 일 */
+export const wantsRewrite = (request: string) => /다듬|번역|맞춤법|고쳐|말투|존댓말|공손/.test(request) && !/요약|안내문/.test(request)
+
+const grams = (text: string) => {
+  const out = new Set<string>()
+  for (const word of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+    if (word.length === 1) out.add(word)
+    for (let i = 0; i + 2 <= word.length; i++) out.add(word.slice(i, i + 2))
+  }
+  return out
+}
+const COMMON = grams('알려줘 뭐야 무엇 언제 어디 어떻게 얼마 누구 누가 몇 있어 해야 하는 되나 인가요 에서 문서 내용 그럼 그건')
+
+/** 긴 문서에서 질문과 낱말이 겹치는 줄과 그 앞뒤를 고른다. 문서 순서를 지킨다. */
+export function relevant(doc: Doc, question: string, budget = 2000): number[] {
+  if (size(doc.lines) <= WHOLE_CHARS) return all(doc)
+  const query = [...grams(question)].filter((g) => !COMMON.has(g))
+  const lines = doc.lines.map((l) => grams(l.text))
+  const weight = new Map(query.map((g) => { const n = lines.filter((l) => l.has(g)).length; return [g, n ? Math.log(1 + lines.length / n) : 0] }))
+  const own = lines.map((l) => query.reduce((sum, g) => sum + (l.has(g) ? weight.get(g)! : 0), 0))
+  // 제목이 맞으면 그 아래 줄이 답일 때가 많다. 앞줄의 점수를 조금씩 물려준다.
+  const score = own.map((s, i) => s + (own[i - 1] ?? 0) * 0.6 + (own[i - 2] ?? 0) * 0.4 + (own[i - 3] ?? 0) * 0.25 + (own[i + 1] ?? 0) * 0.3)
+  const picked = new Set<number>()
+  let used = 0
+  const take = (i: number) => {
+    if (i < 0 || i >= doc.lines.length || picked.has(i)) return
+    const cost = doc.lines[i].text.length + 6
+    if (used + cost > budget) return
+    used += cost
+    picked.add(i)
+  }
+  take(0); take(1)
+  const best = Math.max(...score)
+  for (const [i] of score.map((s, i) => [i, s] as const).filter(([, s]) => s > best * 0.15).sort((a, b) => b[1] - a[1])) { take(i); take(i - 1); take(i + 1) }
+  return [...picked].sort((a, b) => a - b)
+}
+
+const digits = (text: string) => new Set((text.replace(/(?<=\d),(?=\d{3})/g, '').match(/\d+/g) ?? []).map((n) => n.replace(/^0+(?=\d)/, '')))
+/** 글에는 있는데 원문에는 없는 숫자. 한 자리 숫자는 순번일 때가 많아 뺀다. */
+export function strangeNumbers(text: string, source: string): string[] {
+  const known = digits(source)
+  return [...digits(text)].filter((n) => n.length > 1 && !known.has(n))
+}
+const numberNote = (found: string[]) => (found.length ? [`문서에서 확인되지 않은 숫자가 있어요: ${found.slice(0, 5).join(', ')}. 원문과 비교해 주세요.`] : [])
+const fullText = (doc: Doc) => doc.lines.map((l) => l.text).join('\n')
+
+/** 문서에서 답을 찾는다. earlier는 이 문서에 대한 앞의 대화다. */
+export async function askDocument(ai: LlamaServer, doc: Doc, question: string, earlier: Message[], signal?: AbortSignal): Promise<DocAnswer> {
+  const before = earlier.filter((m) => m.role === 'user').at(-1)?.content ?? ''
+  const picks = relevant(doc, `${question} ${question.length < 25 ? before : ''}`)
+  const messages: Message[] = [
+    { role: 'system', content: DOC_ANSWER_SYSTEM },
+    { role: 'user', content: `<문서>\n${numbered(doc, picks)}\n</문서>` },
+    { role: 'assistant', content: '문서를 읽었습니다.' },
+    ...earlier,
+    { role: 'user', content: `질문: ${question}` }
+  ]
+  const reply = Reply.parse(JSON.parse(await ai.json(messages, schema, signal, 700)))
+  const lines = [...new Set(reply.lines.map((n) => n - 1))].filter((i) => picks.includes(i)).sort((a, b) => a - b)
+  const partial = picks.length < doc.lines.length ? ['문서가 길어서 질문과 관련 있어 보이는 부분만 찾아 읽었어요.'] : []
+  if (reply.status !== 'answer') return { status: reply.status, answer: '', lines: [], notes: reply.status === 'not_found' ? partial : [] }
+  const notes = [...(lines.length ? [] : ['근거 문장을 찾지 못한 답이에요. 원문에서 꼭 확인해 주세요.']), ...numberNote(strangeNumbers(reply.answer, `${fullText(doc)}\n${question}`)), ...partial]
+  return { status: 'answer', answer: reply.answer.trim(), lines, notes }
+}
+
+/** 긴 문서를 나눈다. */
+export function parts(doc: Doc): string[] {
+  const out: string[] = []
+  for (const { text } of doc.lines) {
+    if (out.length && out.at(-1)!.length + text.length < PART_CHARS) out[out.length - 1] += `\n${text}`
+    else out.push(text)
+  }
+  return out
+}
+
+/** 문서를 바탕으로 요약하거나 글을 쓴다. 긴 문서는 나눠 읽으며 메모한 뒤 쓴다. 덧붙일 주의 사항을 돌려준다. */
+export async function writeFromDocument(ai: LlamaServer, doc: Doc, request: string, onText: (text: string) => void, onStep: (now: number, total: number) => void, signal?: AbortSignal): Promise<string[]> {
+  let source = fullText(doc)
+  const notes: string[] = []
+  if (source.length > WHOLE_CHARS) {
+    const pieces = parts(doc)
+    if (pieces.length > MAX_PARTS) notes.push(`문서가 길어서 앞의 약 ${Math.round((MAX_PARTS / pieces.length) * 100)}%만 읽고 썼어요.`)
+    const memo: string[] = []
+    for (const [i, piece] of pieces.slice(0, MAX_PARTS).entries()) {
+      onStep(i + 1, Math.min(pieces.length, MAX_PARTS))
+      let text = ''
+      await ai.stream([{ role: 'system', content: DOC_NOTE_SYSTEM }, { role: 'user', content: `<문서>\n${piece}\n</문서>` }], (t) => { text += t }, signal, 350)
+      memo.push(text.trim())
+    }
+    source = memo.join('\n')
+  }
+  let written = ''
+  await ai.stream([{ role: 'system', content: DOC_WRITE_SYSTEM }, { role: 'user', content: `<문서>\n${source}\n</문서>\n\n요청: ${request}` }], (t) => { written += t; onText(t) }, signal)
+  return [...notes, ...numberNote(strangeNumbers(written, `${fullText(doc)}\n${request}`))]
+}

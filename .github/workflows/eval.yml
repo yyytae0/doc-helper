@@ -1,0 +1,34 @@
+# AI 정확도와 속도를 GitHub의 Windows 컴퓨터(그래픽카드 없음)에서 잰다. 개발자 노트북에 부하를 주지 않기 위해서다.
+name: AI 시험
+on:
+  push:
+    branches: ['eval/**'] # 브랜치 이름의 마지막 부분으로 시험을 고른다. 예: eval/docs, eval/excel
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { list: '${{ steps.pick.outputs.list }}' }
+    steps:
+      - uses: actions/checkout@v7
+      - id: pick
+        run: echo "list=$(jq -c ".[\"${GITHUB_REF_NAME#eval/}\"]" eval/suites.json)" >> "$GITHUB_OUTPUT"
+  eval:
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [light, standard]
+        run: ${{ fromJson(needs.plan.outputs.list) }}
+    name: ${{ matrix.model }} ${{ matrix.run.args }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - uses: actions/cache@v5
+        with: { path: vendor/models, key: 'model-${{ matrix.model }}-${{ hashFiles(''resources/catalog.json'') }}' }
+      - run: npm run assets -- engine ${{ matrix.model }}
+      - run: npx tsx eval/${{ matrix.run.script }} ${{ matrix.model }} ${{ matrix.run.args }}

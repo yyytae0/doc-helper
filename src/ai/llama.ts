@@ -117,8 +117,8 @@ export class LlamaServer {
     return data.choices[0].message.content
   }
 
-  async stream(messages: Message[], onText: (text: string) => void, signal?: AbortSignal): Promise<void> {
-    const response = await this.post({ messages, stream: true, max_tokens: 2000, temperature: 0.3 }, signal)
+  async stream(messages: Message[], onText: (text: string) => void, signal?: AbortSignal, maxTokens = 2000): Promise<void> {
+    const response = await this.post({ messages, stream: true, max_tokens: maxTokens, temperature: 0.3 }, signal)
     const decoder = new TextDecoder()
     let buffer = ''
     try {

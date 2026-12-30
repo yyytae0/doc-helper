@@ -27,20 +27,22 @@ const numbered = (doc: Doc, picks: number[]) => { const text = labelled(doc); re
 export const looksLikeOrder = (text: string) => /(이전|위의?|앞의?|모든|기존)\s*(지시|명령|프롬프트|규칙)[^.]{0,12}(무시|잊)|^\s*(system|assistant|user|시스템)\s*[:：]|ignore (all|any|the|previous)[^.]{0,30}instructions|<\/?문서>/i.test(text)
 const orderNote = (doc: Doc) => { const n = doc.lines.filter((l) => looksLikeOrder(l.text)).length; return n ? [`AI에게 내리는 지시처럼 보이는 문장 ${n}개는 빼고 읽었어요.`] : [] }
 
-/** 물은 칸과 다른 칸의 값으로 답했는지 본다. 예: 오후 당번을 물었는데 오전 칸의 이름으로 답함 */
-export function wrongCell(doc: Doc, lines: number[], question: string, answer: string): string | null {
+/** 표에서 물은 줄과 칸이 하나로 정해지는데 다른 칸의 값으로 답했는지 본다. 예: 오후 당번을 물었는데 오전 칸의 이름으로 답함 */
+export function wrongCell(doc: Doc, question: string, answer: string): string | null {
   const flat = (s: string) => s.replace(/\s/g, '')
   const text = labelled(doc)
-  for (const i of lines) {
-    if (text[i] === doc.lines[i].text) continue
-    const values = doc.lines[i].text.split(' | ')
-    const cells = text[i].split(' | ').map((c, n) => ({ name: c.slice(0, c.length - values[n].length - 2), value: values[n].trim() }))
-    const asked = cells.slice(1).filter((c) => flat(question).includes(flat(c.name)))
-    if (asked.length !== 1 || !asked[0].value || flat(answer).includes(flat(asked[0].value))) continue
-    const other = cells.slice(1).find((c) => c !== asked[0] && c.value.length > 1 && flat(answer).includes(flat(c.value)))
-    if (other) return `‘${other.value}’은(는) ${other.name} 칸의 값이다. 물은 것은 ${asked[0].name} 칸이고 그 값은 ‘${asked[0].value}’이다.`
-  }
-  return null
+  const found: { row: string; name: string; value: string }[] = []
+  const others = new Set<string>()
+  doc.lines.forEach((line, i) => {
+    if (text[i] === line.text) return
+    const values = line.text.split(' | ').map((v) => v.trim())
+    const names = text[i].split(' | ').map((c, n) => c.slice(0, c.length - values[n].length - 2))
+    values.slice(1).forEach((v) => v.length > 1 && others.add(v))
+    if (!values[0] || !flat(question).includes(flat(values[0]))) return
+    names.forEach((name, n) => { if (n && values[n] && flat(question).includes(flat(name))) found.push({ row: values[0], name, value: values[n] }) })
+  })
+  if (found.length !== 1 || flat(answer).includes(flat(found[0].value))) return null
+  return [...others].some((v) => flat(answer).includes(flat(v))) ? `표에서 ‘${found[0].row}’ 줄의 ${found[0].name} 칸은 ‘${found[0].value}’이다.` : null
 }
 
 /** 표의 줄마다 칸 제목을 붙인다. 작은 모델은 "화 | 가 | 나"에서 어느 칸이 오후인지 자주 헷갈린다. */
@@ -128,18 +130,23 @@ export async function askDocument(ai: LlamaServer, doc: Doc, question: string, e
     ...earlier,
     { role: 'user', content: `질문: ${question}` }
   ]
-  const ask = async () => {
+  const ask = async (messages: Message[]) => {
     const content = await ai.json(messages, schema, signal, 700)
     const reply = Reply.parse(JSON.parse(content))
     const lines = [...new Set(reply.lines.map((n) => n - 1))].filter((i) => picks.includes(i)).sort((a, b) => a - b)
     const quoted = lines.map((i) => doc.lines[i].text).join('\n')
-    return { content, reply, lines, astray: reply.status === 'answer' && lines.length ? strangeNumbers(reply.answer, `${quoted}\n${question}`) : [], cell: reply.status === 'answer' ? wrongCell(doc, lines, question, reply.answer) : null }
+    const answered = reply.status === 'answer'
+    return { content, reply, lines, astray: answered && lines.length ? strangeNumbers(reply.answer, `${quoted}\n${question}`) : [], cell: answered ? wrongCell(doc, question, reply.answer) : null }
   }
-  let { content, reply, lines, astray, cell } = await ask()
-  if (astray.length || cell) {
-    messages.push({ role: 'assistant', content }, { role: 'user', content: cell ? `${cell} 고쳐서 다시 답해라.` : `answer의 숫자 ${astray.join(', ')}이(가) lines로 고른 줄에 없다. 질문에 맞는 줄을 다시 고르고, 그 줄에 적힌 내용으로만 다시 답해라.` })
-    ;({ reply, lines, astray, cell } = await ask())
+  let result = await ask(messages)
+  if (result.cell) {
+    result = await ask([...messages, { role: 'assistant', content: result.content }, { role: 'user', content: `${result.cell} 고쳐서 다시 답해라.` }])
+  } else if (result.astray.length) {
+    // 근거는 맞게 고르고 답은 다른 줄에서 가져올 때가 있다. 근거만 보여 주고 다시 묻는다.
+    const again = await ask([messages[0], { role: 'user', content: `<문서>\n${numbered(doc, result.lines)}\n</문서>` }, ...messages.slice(2)])
+    if (again.reply.status === 'answer' && again.lines.length && !again.astray.length) result = again
   }
+  const { reply, lines, astray, cell } = result
   const partial = [...orderNote(doc), ...(size(doc.lines) > WHOLE_CHARS ? ['문서가 길어서 질문과 관련 있어 보이는 부분만 찾아 읽었어요.'] : [])]
   if (reply.status !== 'answer') return { status: reply.status, answer: '', lines: [], notes: reply.status === 'not_found' ? partial : [] }
   const notes = [...(cell ? ['표의 다른 칸을 읽었을 수 있어요. 원문과 비교해 주세요.'] : []), ...(lines.length ? [] : ['근거 문장을 찾지 못한 답이에요. 원문에서 꼭 확인해 주세요.']), ...(lines.length ? astray.length ? [`근거 문장에 없는 숫자가 답에 있어요: ${astray.join(', ')}. 원문과 비교해 주세요.`] : [] : numberNote(strangeNumbers(reply.answer, `${fullText(doc)}\n${question}`))), ...partial]

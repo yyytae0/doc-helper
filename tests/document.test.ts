@@ -65,10 +65,9 @@ it('답의 숫자가 근거에 없으면 한 번 다시 시키고, 그래도 다
 })
 it('물은 칸이 아닌 칸으로 답하면 알아챈다', async () => {
   const doc = (await read('당번표.docx'))!
-  const row = doc.lines.findIndex((l) => l.text.startsWith('화 |'))
-  expect(wrongCell(doc, [row], '화요일 오후 당번 누구야?', '이시험입니다')).toContain('박예시')
-  expect(wrongCell(doc, [row], '화요일 오후 당번 누구야?', '박예시입니다')).toBeNull()
-  expect(wrongCell(doc, [row], '화요일 당번 누구야?', '이시험, 박예시')).toBeNull()
+  expect(wrongCell(doc, '화요일 오후 당번 누구야?', '최견본입니다')).toContain('박예시')
+  expect(wrongCell(doc, '화요일 오후 당번 누구야?', '박예시입니다')).toBeNull()
+  expect(wrongCell(doc, '화요일 당번 누구야?', '이시험, 박예시')).toBeNull()
 })
 it('문서에 숨은 지시문은 읽히지 않는다', async () => {
   const doc = (await read('지시문.txt'))!

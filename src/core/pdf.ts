@@ -12,7 +12,7 @@ export async function readPdf(bytes: Uint8Array, cMapDir: string): Promise<{ lin
   scope.Path2D ??= class {}
   scope.pdfjsWorker ??= await import('pdfjs-dist/legacy/build/pdf.worker.mjs')
   const { getDocument, VerbosityLevel } = await import('pdfjs-dist/legacy/build/pdf.mjs')
-  const task = getDocument({ data: bytes.slice(), cMapUrl: cMapDir, cMapPacked: true, useSystemFonts: false, disableFontFace: true, verbosity: VerbosityLevel.ERRORS })
+  const task = getDocument({ data: bytes.slice(), cMapUrl: `${cMapDir.replace(/\\/g, '/').replace(/\/$/, '')}/`, cMapPacked: true, useSystemFonts: false, disableFontFace: true, verbosity: VerbosityLevel.ERRORS })
   try {
     const pdf = await task.promise
     const readPages = Math.min(pdf.numPages, MAX_PAGES)

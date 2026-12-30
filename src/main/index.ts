@@ -149,7 +149,7 @@ const hashOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest(
 const needSource = () => { if (!source) throw new UserError('file', '먼저 파일을 열어 주세요.'); return source }
 
 /** PDF의 한글 글자표. 앱 안에 함께 넣는다. */
-const cMapDir = `${app.isPackaged ? join(process.resourcesPath, 'cmaps') : join(app.getAppPath(), 'node_modules/pdfjs-dist/cmaps')}/`
+const cMapDir = app.isPackaged ? join(process.resourcesPath, 'cmaps') : join(app.getAppPath(), 'node_modules/pdfjs-dist/cmaps')
 
 async function open(path: string): Promise<OpenedFile> {
   if (/\.(doc|ppt|pptx|rtf|odt|show|cell)$/i.test(path)) throw new UserError('type', '이 형식은 아직 읽을 수 없어요. 원래 프로그램에서 .docx나 PDF로 저장한 뒤 열어 주세요.')

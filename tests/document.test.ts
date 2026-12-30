@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import JSZip from 'jszip'
 import { expect, it } from 'vitest'
 import { docs, docsFinal } from '../eval/doc-cases'
-import { askDocument, parts, relevant, strangeNumbers, wantsRewrite, wantsWriting } from '../src/ai/reader'
+import { askDocument, labelled, parts, relevant, strangeNumbers, wantsRewrite, wantsWriting } from '../src/ai/reader'
 import type { LlamaServer } from '../src/ai/llama'
 import { readDocument, type Doc } from '../src/core/document'
 import { textToDocx } from '../src/core/docx'
@@ -50,6 +50,17 @@ it('긴 문서에서도 답이 있는 줄을 고른다', async () => {
   const missed = [...docs, ...docsFinal].filter((c) => c.file === '업무지침.pdf' && c.from).filter((c) => !relevant(doc, c.ask).some((i) => doc.lines[i].text.includes(c.from!))).map((c) => c.ask)
   expect(missed).toEqual([])
   expect(parts(doc).join('\n')).toBe(doc.lines.map((l) => l.text).join('\n'))
+})
+it('표의 칸에 제목을 붙여 AI에 준다', async () => {
+  const doc = (lines: string[]): Doc => ({ lines: lines.map((text) => ({ text })), notices: [] })
+  expect(labelled((await read('당번표.docx'))!)).toContain('요일: 화 | 오전: 이시험 | 오후: 박예시')
+  expect(labelled(doc(['이름 | 홍길동', '나이 | 30']))).toEqual(['이름 | 홍길동', '나이 | 30'])
+})
+it('답의 숫자가 근거에 없으면 한 번 다시 시키고, 그래도 다르면 알린다', async () => {
+  const doc: Doc = { lines: [{ text: '신청은 15일까지' }, { text: '수료증은 10일까지' }], notices: [] }
+  const ai = (...replies: string[]) => ({ json: async () => JSON.stringify({ status: 'answer', lines: [1], answer: replies.shift() }) }) as unknown as LlamaServer
+  expect(await askDocument(ai('10일', '15일'), doc, '신청은?', [])).toMatchObject({ answer: '15일', notes: [] })
+  expect((await askDocument(ai('10일', '10일'), doc, '신청은?', [])).notes[0]).toContain('근거 문장에 없는 숫자')
 })
 it('글쓰기와 질문을 구분한다', () => {
   for (const c of [...docs, ...docsFinal]) expect([c.ask, wantsWriting(c.ask)]).toEqual([c.ask, c.status === 'write'])

@@ -21,7 +21,24 @@ export interface DocAnswer {
 }
 
 const size = (lines: Doc['lines']) => lines.reduce((sum, l) => sum + l.text.length + 6, 0)
-const numbered = (doc: Doc, picks: number[]) => picks.map((i) => `[${i + 1}] ${doc.lines[i].text}`).join('\n')
+const numbered = (doc: Doc, picks: number[]) => { const text = labelled(doc); return picks.map((i) => `[${i + 1}] ${text[i]}`).join('\n') }
+
+/** 표의 줄마다 칸 제목을 붙인다. 작은 모델은 "화 | 가 | 나"에서 어느 칸이 오후인지 자주 헷갈린다. */
+export function labelled(doc: Doc): string[] {
+  const out = doc.lines.map((l) => l.text)
+  const cells = out.map((t) => t.split(' | '))
+  for (let i = 0; i < out.length;) {
+    const width = cells[i].length
+    let end = i + 1
+    while (end < out.length && cells[end].length === width) end++
+    // 두 칸짜리는 "항목 | 값"일 때가 많아 그대로 둔다.
+    if (width >= 3 && end - i >= 2 && cells[i].every((c) => c.trim() && !/\d/.test(c)) && new Set(cells[i]).size === width) {
+      for (let r = i + 1; r < end; r++) out[r] = cells[r].map((c, n) => `${cells[i][n]}: ${c}`).join(' | ')
+    }
+    i = end
+  }
+  return out
+}
 const all = (doc: Doc) => doc.lines.map((_, i) => i)
 
 /** 글을 새로 쓰거나 전체를 요약해 달라는 요청인지 본다. 아니면 문서에서 답을 찾는 질문이다. */
@@ -83,11 +100,21 @@ export async function askDocument(ai: LlamaServer, doc: Doc, question: string, e
     ...earlier,
     { role: 'user', content: `질문: ${question}` }
   ]
-  const reply = Reply.parse(JSON.parse(await ai.json(messages, schema, signal, 700)))
-  const lines = [...new Set(reply.lines.map((n) => n - 1))].filter((i) => picks.includes(i)).sort((a, b) => a - b)
+  const ask = async () => {
+    const content = await ai.json(messages, schema, signal, 700)
+    const reply = Reply.parse(JSON.parse(content))
+    const lines = [...new Set(reply.lines.map((n) => n - 1))].filter((i) => picks.includes(i)).sort((a, b) => a - b)
+    const quoted = lines.map((i) => doc.lines[i].text).join('\n')
+    return { content, reply, lines, astray: reply.status === 'answer' && lines.length ? strangeNumbers(reply.answer, `${quoted}\n${question}`) : [] }
+  }
+  let { content, reply, lines, astray } = await ask()
+  if (astray.length) {
+    messages.push({ role: 'assistant', content }, { role: 'user', content: `answer의 숫자 ${astray.join(', ')}이(가) lines로 고른 줄에 없다. 질문에 맞는 줄을 다시 고르고, 그 줄에 적힌 내용으로만 다시 답해라.` })
+    ;({ reply, lines, astray } = await ask())
+  }
   const partial = picks.length < doc.lines.length ? ['문서가 길어서 질문과 관련 있어 보이는 부분만 찾아 읽었어요.'] : []
   if (reply.status !== 'answer') return { status: reply.status, answer: '', lines: [], notes: reply.status === 'not_found' ? partial : [] }
-  const notes = [...(lines.length ? [] : ['근거 문장을 찾지 못한 답이에요. 원문에서 꼭 확인해 주세요.']), ...numberNote(strangeNumbers(reply.answer, `${fullText(doc)}\n${question}`)), ...partial]
+  const notes = [...(lines.length ? [] : ['근거 문장을 찾지 못한 답이에요. 원문에서 꼭 확인해 주세요.']), ...(lines.length ? astray.length ? [`근거 문장에 없는 숫자가 답에 있어요: ${astray.join(', ')}. 원문과 비교해 주세요.`] : [] : numberNote(strangeNumbers(reply.answer, `${fullText(doc)}\n${question}`))), ...partial]
   return { status: 'answer', answer: reply.answer.trim(), lines, notes }
 }
 
@@ -103,7 +130,7 @@ export function parts(doc: Doc): string[] {
 
 /** 문서를 바탕으로 요약하거나 글을 쓴다. 긴 문서는 나눠 읽으며 메모한 뒤 쓴다. 덧붙일 주의 사항을 돌려준다. */
 export async function writeFromDocument(ai: LlamaServer, doc: Doc, request: string, onText: (text: string) => void, onStep: (now: number, total: number) => void, signal?: AbortSignal): Promise<string[]> {
-  let source = fullText(doc)
+  let source = labelled(doc).join('\n')
   const notes: string[] = []
   if (source.length > WHOLE_CHARS) {
     const pieces = parts(doc)

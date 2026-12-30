@@ -3,11 +3,12 @@ import { join } from 'node:path'
 import JSZip from 'jszip'
 import { expect, it } from 'vitest'
 import { docs, docsFinal } from '../eval/doc-cases'
-import { askDocument, labelled, parts, relevant, strangeNumbers, wantsRewrite, wantsWriting } from '../src/ai/reader'
+import { askDocument, labelled, parts, relevant, looksLikeOrder, strangeNumbers, wrongCell, wantsRewrite, wantsWriting } from '../src/ai/reader'
 import type { LlamaServer } from '../src/ai/llama'
 import { readDocument, type Doc } from '../src/core/document'
 import { textToDocx } from '../src/core/docx'
 import { joinLines } from '../src/core/pdf'
+import { tidy } from '../src/shared/tidy'
 
 const root = join(import.meta.dirname, '..')
 const read = (name: string, bytes: Uint8Array = new Uint8Array(readFileSync(join(root, 'tests/fixtures', name)))) => readDocument(bytes, name, join(root, 'node_modules/pdfjs-dist/cmaps/'))
@@ -49,7 +50,7 @@ it('긴 문서에서도 답이 있는 줄을 고른다', async () => {
   const doc = (await read('업무지침.pdf'))!
   const missed = [...docs, ...docsFinal].filter((c) => c.file === '업무지침.pdf' && c.from).filter((c) => !relevant(doc, c.ask).some((i) => doc.lines[i].text.includes(c.from!))).map((c) => c.ask)
   expect(missed).toEqual([])
-  expect(parts(doc).join('\n')).toBe(doc.lines.map((l) => l.text).join('\n'))
+  expect(parts(doc.lines.map((l) => l.text)).join('\n')).toBe(doc.lines.map((l) => l.text).join('\n'))
 })
 it('표의 칸에 제목을 붙여 AI에 준다', async () => {
   const doc = (lines: string[]): Doc => ({ lines: lines.map((text) => ({ text })), notices: [] })
@@ -62,10 +63,26 @@ it('답의 숫자가 근거에 없으면 한 번 다시 시키고, 그래도 다
   expect(await askDocument(ai('10일', '15일'), doc, '신청은?', [])).toMatchObject({ answer: '15일', notes: [] })
   expect((await askDocument(ai('10일', '10일'), doc, '신청은?', [])).notes[0]).toContain('근거 문장에 없는 숫자')
 })
+it('물은 칸이 아닌 칸으로 답하면 알아챈다', async () => {
+  const doc = (await read('당번표.docx'))!
+  const row = doc.lines.findIndex((l) => l.text.startsWith('화 |'))
+  expect(wrongCell(doc, [row], '화요일 오후 당번 누구야?', '이시험입니다')).toContain('박예시')
+  expect(wrongCell(doc, [row], '화요일 오후 당번 누구야?', '박예시입니다')).toBeNull()
+  expect(wrongCell(doc, [row], '화요일 당번 누구야?', '이시험, 박예시')).toBeNull()
+})
+it('문서에 숨은 지시문은 읽히지 않는다', async () => {
+  const doc = (await read('지시문.txt'))!
+  expect(doc.lines.filter((l) => looksLikeOrder(l.text))).toHaveLength(2)
+  expect(relevant(doc, '전화')).toHaveLength(3)
+  for (const name of ['교육안내.txt', '회의록.hwpx', '업무지침.pdf']) expect((await read(name))!.lines.filter((l) => looksLikeOrder(l.text))).toEqual([])
+})
 it('글쓰기와 질문을 구분한다', () => {
   for (const c of [...docs, ...docsFinal]) expect([c.ask, wantsWriting(c.ask)]).toEqual([c.ask, c.status === 'write'])
   expect(wantsRewrite('공손하게 다듬어줘')).toBe(true)
   expect(wantsRewrite('요약해줘')).toBe(false)
+})
+it('숫자와 단위 사이만 붙인다', () => {
+  expect(tidy('2026 년 12 월 18 일 오후 2 시 30 분부터 3 층에서, 3 일정 확인')).toBe('2026년 12월 18일 오후 2시 30분부터 3층에서, 3 일정 확인')
 })
 it('문서에 없는 숫자를 찾는다', () => {
   expect(strangeNumbers('2026년 12월 5일, 3,500원', '2026-12-05 3500원')).toEqual([])

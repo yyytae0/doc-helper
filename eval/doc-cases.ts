@@ -1,8 +1,8 @@
 export interface DocCase {
   file: string
   ask: string
-  /** 앞서 나눈 대화 */
-  earlier?: [string, string]
+  /** 앞서 나눈 대화: 질문, 답, 근거 줄 번호(1부터) */
+  earlier?: [string, string, number]
   /** 답이나 글에 모두 들어 있어야 할 말. 배열 안의 배열은 그중 하나 */
   has?: (string | string[])[]
   /** 들어 있으면 안 되는 말 */
@@ -19,7 +19,7 @@ export const docs: DocCase[] = [
   { file: N, ask: '못 가면 어떻게 해야 돼?', has: ['22일', '10시'], from: '보충 교육' },
   { file: N, ask: '신청은 누구한테 해?', has: ['김가상'], from: '214' },
   { file: N, ask: '점심은 주나요?', status: 'not_found' },
-  { file: N, ask: '그건 언제까지야?', earlier: ['신청은 누구한테 해?', '간호부 김가상 수간호사(내선 214)에게 명단을 제출하면 됩니다.'], has: ['15일'], from: '12월 15일' },
+  { file: N, ask: '그건 언제까지야?', earlier: ['신청은 누구한테 해?', '간호부 김가상 수간호사(내선 214)에게 명단을 제출하면 됩니다.', 12], has: ['15일'], from: '12월 15일' },
   { file: D, ask: '화요일 오후 당번 누구야?', has: ['박예시'], not: ['최견본'], from: '화 |' },
   { file: D, ask: '당번 바꾸려면?', has: ['하루 전', '원무과장'], from: '바꾸려면' },
   { file: M, ask: '표지판은 누가 언제까지 해?', has: ['정샘플', '20일'], from: '표지판 12개' },

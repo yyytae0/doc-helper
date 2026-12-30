@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import catalog from '../resources/catalog.json'
 import { LlamaServer } from '../src/ai/llama'
-import { askDocument, wantsWriting, writeFromDocument } from '../src/ai/reader'
+import { askDocument, remember, wantsWriting, writeFromDocument } from '../src/ai/reader'
 import { readDocument } from '../src/core/document'
 import { docs, docsFinal } from './doc-cases'
 
@@ -28,7 +28,7 @@ for (const c of cases) {
     if (wantsWriting(c.ask)) {
       notes = await writeFromDocument(ai, doc, c.ask, (t) => { first ||= performance.now() - at; text += t }, () => undefined)
     } else {
-      const reply = await askDocument(ai, doc, c.ask, c.earlier ? [{ role: 'user', content: c.earlier[0] }, { role: 'assistant', content: c.earlier[1] }] : [])
+      const reply = await askDocument(ai, doc, c.ask, c.earlier ? remember(doc, c.earlier[0], { status: 'answer', answer: c.earlier[1], lines: [c.earlier[2] - 1], notes: [] }) : [])
       ;({ status, notes } = reply)
       text = reply.answer
       evidence = reply.lines.map((i) => doc.lines[i].text).join('\n')

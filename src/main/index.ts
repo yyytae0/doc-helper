@@ -7,13 +7,14 @@ import { Worker } from 'node:worker_threads'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell } from 'electron'
 import { AiError, LlamaServer } from '../ai/llama'
 import { makePlan, unnamedDeletes, type Turn } from '../ai/planner'
-import { askDocument, WHOLE_CHARS, wantsRewrite, wantsWriting, writeFromDocument } from '../ai/reader'
+import { askDocument, remember, WHOLE_CHARS, wantsRewrite, wantsWriting, writeFromDocument } from '../ai/reader'
 import { DOC_TYPES, type Doc } from '../core/document'
 import { textToDocx } from '../core/docx'
 import type { Fix, RunResult, SheetInfo } from '../core/engine'
 import type { Operation } from '../core/plan'
 import { CHAT_SYSTEM, PLAN_SYSTEM } from '../core/prompt'
 import type { AiStatus, AskResult, Message, OpenedFile, OpenedTable, Result, SheetView } from '../shared/api'
+import { tidy } from '../shared/tidy'
 import { cleanPartial, findModel, install, isInstalled, modelPath, remove, setFolder, setupState } from './models'
 
 const dev = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
@@ -136,7 +137,7 @@ interface Source { id: number; path: string; name: string; bytes: Uint8Array; ha
 interface Plan { source: Source; sheet: string; headerRow: number; operations: Operation[]; bytes?: Uint8Array }
 let source: Source | undefined
 /** 엑셀 대신 글 문서를 열었을 때 */
-let paper: { path: string; name: string; doc: Doc; talk: Message[] } | undefined
+let paper: { path: string; name: string; doc: Doc; talk: Parameters<typeof askDocument>[3] } | undefined
 let nextId = 0
 let plan: { id: number; data: Plan } | undefined
 /** "그중 여자는?"처럼 이어지는 요청을 위해 지금 표에 대한 최근 요청을 기억한다. */
@@ -215,8 +216,8 @@ async function readPaper(current: NonNullable<typeof paper>, messages: Message[]
   if (reply.status === 'other') return write(messages, signal)
   if (reply.status === 'medical') return { kind: 'message', status: 'medical', message: MEDICAL }
   if (reply.status === 'not_found') return { kind: 'message', status: 'ask', message: ['문서에서 답을 찾지 못했어요. 문서에 적힌 낱말로 바꿔서 물어보세요.', ...reply.notes].join(' ') }
-  current.talk = [...current.talk, { role: 'user' as const, content: request }, { role: 'assistant' as const, content: reply.answer }].slice(-4)
-  return { kind: 'found', answer: reply.answer, lines: reply.lines, notes: reply.notes }
+  current.talk = [...current.talk, ...remember(doc, request, reply)].slice(-4)
+  return { kind: 'found', answer: tidy(reply.answer), lines: reply.lines, notes: reply.notes }
 }
 
 function stamp() {

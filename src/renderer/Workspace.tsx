@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 're
 import type { Doc } from '../core/document'
 import type { Answer, Fix, Preview } from '../core/engine'
 import type { AskResult, Message, OpenedFile, SheetView } from '../shared/api'
+import { tidy } from '../shared/tidy'
 import { unwrap } from './App'
 import { Paper } from './Paper'
 import { Compare, Original } from './Tables'
@@ -56,7 +57,7 @@ export function Workspace({ ready }: { ready: boolean }) {
   useEffect(() => window.api.onChatText((text) => setItems((old) => {
     const last = old.at(-1)
     if (last?.kind === 'wait') return [...old.slice(0, -1), { id: last.id, kind: 'text', text }]
-    return last?.kind === 'text' ? [...old.slice(0, -1), { ...last, text: last.text + text }] : old
+    return last?.kind === 'text' ? [...old.slice(0, -1), { ...last, text: tidy(last.text + text) }] : old
   })), [])
   useEffect(() => window.api.onReading(({ now, total }) => setReading(`긴 문서를 나눠 읽고 있어요 (${now}/${total})`)), [])
   // 새 글이 오면 따라 내려간다. 위로 올려서 읽는 중이면 그대로 둔다.

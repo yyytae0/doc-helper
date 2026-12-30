@@ -5,6 +5,7 @@ directories: { output: dist, buildResources: build }
 files: ['out/**', 'package.json', '!**/*.map']
 extraResources:
   - { from: resources/licenses, to: licenses }
+  - { from: node_modules/pdfjs-dist/cmaps, to: cmaps } # PDF의 한글 글자표
 npmRebuild: false
 publish: null # 자동 업데이트를 쓰지 않는다
 electronLanguages: [ko, en]

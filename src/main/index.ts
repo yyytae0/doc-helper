@@ -7,10 +7,13 @@ import { Worker } from 'node:worker_threads'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell } from 'electron'
 import { AiError, LlamaServer } from '../ai/llama'
 import { makePlan, unnamedDeletes, type Turn } from '../ai/planner'
+import { askDocument, WHOLE_CHARS, wantsRewrite, wantsWriting, writeFromDocument } from '../ai/reader'
+import { DOC_TYPES, type Doc } from '../core/document'
+import { textToDocx } from '../core/docx'
 import type { Fix, RunResult, SheetInfo } from '../core/engine'
 import type { Operation } from '../core/plan'
 import { CHAT_SYSTEM, PLAN_SYSTEM } from '../core/prompt'
-import type { AiStatus, AskResult, Message, OpenedFile, Result, SheetView } from '../shared/api'
+import type { AiStatus, AskResult, Message, OpenedFile, OpenedTable, Result, SheetView } from '../shared/api'
 import { cleanPartial, findModel, install, isInstalled, modelPath, remove, setFolder, setupState } from './models'
 
 const dev = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
@@ -132,6 +135,8 @@ function work<T>(task: string, ...args: unknown[]): Promise<T> {
 interface Source { id: number; path: string; name: string; bytes: Uint8Array; hash: string }
 interface Plan { source: Source; sheet: string; headerRow: number; operations: Operation[]; bytes?: Uint8Array }
 let source: Source | undefined
+/** 엑셀 대신 글 문서를 열었을 때 */
+let paper: { path: string; name: string; doc: Doc; talk: Message[] } | undefined
 let nextId = 0
 let plan: { id: number; data: Plan } | undefined
 /** "그중 여자는?"처럼 이어지는 요청을 위해 지금 표에 대한 최근 요청을 기억한다. */
@@ -143,18 +148,30 @@ let job: AbortController | undefined
 const hashOf = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const needSource = () => { if (!source) throw new UserError('file', '먼저 파일을 열어 주세요.'); return source }
 
+/** PDF의 한글 글자표. 앱 안에 함께 넣는다. */
+const cMapDir = `${app.isPackaged ? join(process.resourcesPath, 'cmaps') : join(app.getAppPath(), 'node_modules/pdfjs-dist/cmaps')}/`
+
 async function open(path: string): Promise<OpenedFile> {
-  if (!/\.(xlsx|xlsm|xls|csv|txt)$/i.test(path)) throw new UserError('type', '엑셀(.xlsx)이나 CSV 파일만 열 수 있어요.')
+  if (/\.(doc|ppt|pptx|rtf|odt|show|cell)$/i.test(path)) throw new UserError('type', '이 형식은 아직 읽을 수 없어요. 원래 프로그램에서 .docx나 PDF로 저장한 뒤 열어 주세요.')
+  if (/\.(png|jpe?g|gif|bmp|webp|heic|tiff?)$/i.test(path)) throw new UserError('type', '사진과 스캔한 그림은 아직 읽을 수 없어요.')
+  if (!/\.(xlsx|xlsm|xls|csv)$/i.test(path) && !DOC_TYPES.test(path)) throw new UserError('type', '엑셀, 워드, 한글, PDF, TXT 파일만 열 수 있어요.')
   if (statSync(path).size > 50 * 1024 * 1024) throw new UserError('size', '50MB보다 큰 파일은 열 수 없어요.')
   let raw: Uint8Array
   try { raw = new Uint8Array(await readFile(path)) } catch { throw new UserError('read', '파일을 읽을 수 없어요. 다른 프로그램에서 쓰고 있다면 닫고 다시 시도해 주세요.') }
   const name = basename(path)
-  const loaded = await work<{ bytes: Uint8Array; sheets: OpenedFile['sheets'] }>('load', raw, name)
+  const loaded = await work<{ bytes: Uint8Array; sheets: OpenedTable['sheets'] } | { doc: Doc }>('load', raw, name, cMapDir)
+  if ('doc' in loaded) {
+    source = undefined
+    forgetTable()
+    paper = { path, name, doc: loaded.doc, talk: [] }
+    return { kind: 'document', id: ++nextId, name, doc: loaded.doc }
+  }
   const first = loaded.sheets.find((s) => !s.hidden) ?? loaded.sheets[0]
   const view = await work<SheetView>('view', loaded.bytes, first.name)
+  paper = undefined
   source = { id: ++nextId, path, name, bytes: loaded.bytes, hash: hashOf(raw) }
   forgetTable()
-  return { id: source.id, name, sheets: loaded.sheets, view }
+  return { kind: 'table', id: source.id, name, sheets: loaded.sheets, view }
 }
 
 const runPlan = (p: Plan, fixes: Fix[], asking = false) => work<RunResult>('run', p.source.bytes, p.sheet, p.headerRow, p.operations, fixes, asking)
@@ -183,10 +200,42 @@ async function write(messages: Message[], signal: AbortSignal): Promise<AskResul
   return { kind: 'text' }
 }
 
+const MEDICAL = '진단, 약, 환자 상태 같은 진료 판단은 도와드릴 수 없어요. 담당 의료진에게 확인해 주세요.'
+
+/** 열린 글 문서에 대한 질문에 답하거나, 문서를 바탕으로 글을 쓴다. */
+async function readPaper(current: NonNullable<typeof paper>, messages: Message[], request: string, signal: AbortSignal): Promise<AskResult> {
+  const { doc } = current
+  if (wantsWriting(request)) {
+    const long = doc.lines.reduce((sum, l) => sum + l.text.length, 0) > WHOLE_CHARS
+    if (long && wantsRewrite(request)) return { kind: 'message', status: 'unsupported', message: '문서가 길어서 전체를 한 번에 고쳐 쓸 수 없어요. 고칠 부분을 복사해서 요청과 함께 붙여 넣어 주세요.' }
+    const notes = await writeFromDocument(ai, doc, request, (text) => send('chat-text', text), (now, total) => send('reading', { now, total }), signal)
+    return { kind: 'text', notes }
+  }
+  const reply = await askDocument(ai, doc, request, current.talk, signal)
+  if (reply.status === 'other') return write(messages, signal)
+  if (reply.status === 'medical') return { kind: 'message', status: 'medical', message: MEDICAL }
+  if (reply.status === 'not_found') return { kind: 'message', status: 'ask', message: ['문서에서 답을 찾지 못했어요. 문서에 적힌 낱말로 바꿔서 물어보세요.', ...reply.notes].join(' ') }
+  current.talk = [...current.talk, { role: 'user' as const, content: request }, { role: 'assistant' as const, content: reply.answer }].slice(-4)
+  return { kind: 'found', answer: reply.answer, lines: reply.lines, notes: reply.notes }
+}
+
 function stamp() {
   const d = new Date()
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+}
+
+/** 원본 옆에 새 파일로 쓴다. 쓸 수 없는 곳이거나 원본이 없으면 위치를 묻는다. 있는 파일은 말없이 덮어쓰지 않는다. */
+async function writeNew(original: string | undefined, name: string, bytes: Uint8Array, kind: string): Promise<string | null> {
+  if (original) {
+    const target = join(dirname(original), name)
+    try { await writeFile(target, bytes, { flag: 'wx' }); return target } catch { /* 읽기 전용 폴더 등 */ }
+  }
+  const picked = await dialog.showSaveDialog(window!, { title: '저장할 위치 고르기', defaultPath: join(app.getPath('documents'), name), filters: [{ name: kind, extensions: [extname(name).slice(1)] }] })
+  if (!picked.filePath) return null
+  if (picked.filePath === original) throw new UserError('overwrite', '원본 파일에는 덮어쓸 수 없어요. 다른 이름을 써 주세요.')
+  await writeFile(picked.filePath, bytes)
+  return picked.filePath
 }
 
 function beginJob() {
@@ -239,7 +288,7 @@ const handlers: Record<string, (...args: never[]) => Promise<unknown>> = {
   async restartAi() { await startAi(); return null },
 
   async openFile() {
-    const picked = await dialog.showOpenDialog(window!, { title: '엑셀 파일 고르기', properties: ['openFile'], filters: [{ name: '엑셀, CSV', extensions: ['xlsx', 'xlsm', 'xls', 'csv'] }] })
+    const picked = await dialog.showOpenDialog(window!, { title: '파일 고르기', properties: ['openFile'], filters: [{ name: '엑셀, 워드, 한글, PDF, TXT', extensions: ['xlsx', 'xlsm', 'xls', 'csv', 'docx', 'hwp', 'hwpx', 'pdf', 'txt', 'md'] }] })
     return picked.filePaths[0] ? open(picked.filePaths[0]) : null
   },
   openPath: (path: string) => open(path),
@@ -247,8 +296,8 @@ const handlers: Record<string, (...args: never[]) => Promise<unknown>> = {
     if (!savedPath) throw new UserError('file', '저장한 파일을 찾을 수 없어요.')
     return open(savedPath)
   },
-  async closeFile() { source = undefined; forgetTable(); return null },
-  async forgetChat() { forgetTable(); return null },
+  async closeFile() { source = undefined; paper = undefined; forgetTable(); return null },
+  async forgetChat() { forgetTable(); if (paper) paper.talk = []; return null },
   readSheet: (sheet: string, headerRow?: number) => { forgetTable(); return work('view', needSource().bytes, sheet, headerRow) },
 
   async ask(messages: Message[], place: { sheet: string; headerRow: number } | null): Promise<AskResult> {
@@ -257,6 +306,7 @@ const handlers: Record<string, (...args: never[]) => Promise<unknown>> = {
     if (!request) throw new UserError('request', '요청을 적어 주세요.')
     if (request.length > 6000) throw new UserError('long', '글이 너무 길어요. 6,000자 안으로 나눠서 넣어 주세요.')
     const signal = beginJob()
+    if (paper && request.length <= 1000) return readPaper(paper, messages, request, signal)
     // 긴 글을 붙여 넣었다면 표에 대한 요청이 아니라 다듬거나 요약할 글이다.
     if (!place || request.length > 1000) return write(messages, signal)
 
@@ -269,7 +319,7 @@ const handlers: Record<string, (...args: never[]) => Promise<unknown>> = {
     if (!result) {
       const status = reply.status === 'medical' || reply.status === 'unsupported' ? reply.status : 'ask'
       const fallback = { ask: '어떤 열을 어떻게 바꿀지 조금 더 자세히 적어 주세요.', unsupported: '이 프로그램으로는 할 수 없는 작업이에요.', medical: '' }[status]
-      const message = status === 'medical' ? '진단, 약, 환자 상태 같은 진료 판단은 도와드릴 수 없어요. 담당 의료진에게 확인해 주세요.' : reply.message || fallback
+      const message = status === 'medical' ? MEDICAL : reply.message || fallback
       return { kind: 'message', status, message }
     }
     const unnamed = unnamedDeletes(request, reply.operations)
@@ -293,18 +343,20 @@ const handlers: Record<string, (...args: never[]) => Promise<unknown>> = {
     if (now !== from.hash) throw new UserError('changed', '파일을 연 뒤에 원본이 바뀌었거나 사라졌어요. 원본을 다시 열고 요청해 주세요.')
     const ext = /\.xlsm$/i.test(from.name) ? '.xlsm' : '.xlsx'
     const name = `${basename(from.name, extname(from.name)).replace(/_정리_\d{8}_\d{6}$/, '')}_정리_${stamp()}${ext}`
-    let target = join(dirname(from.path), name)
-    try {
-      await writeFile(target, bytes, { flag: 'wx' }) // 같은 이름이 있으면 덮어쓰지 않는다
-    } catch {
-      const picked = await dialog.showSaveDialog(window!, { title: '저장할 위치 고르기', defaultPath: join(app.getPath('documents'), name), filters: [{ name: '엑셀', extensions: [ext.slice(1)] }] })
-      if (!picked.filePath) return null
-      if (picked.filePath === from.path) throw new UserError('overwrite', '원본 파일에는 덮어쓸 수 없어요. 다른 이름을 써 주세요.')
-      target = picked.filePath
-      await writeFile(target, bytes)
-    }
+    const target = await writeNew(from.path, name, bytes, ext === '.xlsm' ? '엑셀 매크로' : '엑셀')
+    if (!target) return null
     savedPath = target
     log('save', 'ok')
+    return { name: basename(target) }
+  },
+  async saveText(text: string) {
+    if (!text.trim() || text.length > 100_000) throw new UserError('text', '저장할 글이 없어요.')
+    const from = paper?.path ?? source?.path
+    const name = `${from ? basename(from, extname(from)).replace(/_(정리|글)_\d{8}_\d{6}$/, '') : '문서도우미'}_글_${stamp()}.docx`
+    const target = await writeNew(from, name, await textToDocx(text), '워드')
+    if (!target) return null
+    log('save', 'ok')
+    shell.showItemInFolder(target)
     return { name: basename(target) }
   },
   async showSaved() { if (savedPath) shell.showItemInFolder(savedPath); return null },

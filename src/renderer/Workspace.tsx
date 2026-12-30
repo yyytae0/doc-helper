@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from 'react'
+import type { Doc } from '../core/document'
 import type { Answer, Fix, Preview } from '../core/engine'
 import type { AskResult, Message, OpenedFile, SheetView } from '../shared/api'
 import { unwrap } from './App'
+import { Paper } from './Paper'
 import { Compare, Original } from './Tables'
 
 type Body =
-  | { kind: 'user' | 'text' | 'event'; text: string }
+  | { kind: 'user' | 'event'; text: string }
+  | { kind: 'text'; text: string; notes?: string[] }
   | { kind: 'wait' }
   | (Exclude<AskResult, { kind: 'text' }> & { saved?: string })
 /** past: 파일이 바뀌었거나 더 새로운 미리보기가 있어 이제 누를 수 없는 카드 */
@@ -19,6 +22,7 @@ function asMessage(item: Item): Message | null {
   switch (item.kind) {
     case 'user': return { role: 'user', content: item.text }
     case 'text': return { role: 'assistant', content: item.text }
+    case 'found': return { role: 'assistant', content: item.answer }
     case 'message': return { role: 'assistant', content: item.message }
     case 'answer': return { role: 'assistant', content: [item.answer.headline, ...item.answer.basis, ...(item.answer.rows.length ? [item.answer.columns, ...item.answer.rows.slice(0, 20)].map((r) => r.join(' | ')) : [])].join('\n') }
     case 'preview': return { role: 'assistant', content: `엑셀을 이렇게 바꾸는 미리보기를 보여 줬어요.\n${item.preview.steps.map((s) => `${s.text} (${s.effect})`).join('\n')}` }
@@ -28,7 +32,8 @@ function asMessage(item: Item): Message | null {
 }
 
 /** 열린 표에 맞는 요청 예시. 값이 몇 가지로 정해진 열이 있으면 그 열로 세는 질문을 보여 준다. */
-function ideas(view: SheetView): string[] {
+function ideas(view: SheetView | undefined): string[] {
+  if (!view) return ['세 줄로 요약해줘', '꼭 해야 할 일만 정리해줘', '날짜와 장소 알려줘', '직원 안내문으로 바꿔줘']
   const group = view.info.columns.find((c) => c.choices)
   return ['모두 몇 줄이야?', ...(group ? [`${group.name}별로 몇 건이야?`] : []), '중복된 줄 지워줘', '날짜 형식 통일해줘', '표 보기 좋게 꾸며줘']
 }
@@ -40,6 +45,9 @@ export function Workspace({ ready }: { ready: boolean }) {
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  /** 원문에서 짚어 보여 줄 줄 */
+  const [marked, setMarked] = useState<number[]>([])
+  const [reading, setReading] = useState('')
   const [over, setOver] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
   const log = useRef<HTMLDivElement>(null)
@@ -50,6 +58,7 @@ export function Workspace({ ready }: { ready: boolean }) {
     if (last?.kind === 'wait') return [...old.slice(0, -1), { id: last.id, kind: 'text', text }]
     return last?.kind === 'text' ? [...old.slice(0, -1), { ...last, text: last.text + text }] : old
   })), [])
+  useEffect(() => window.api.onReading(({ now, total }) => setReading(`긴 문서를 나눠 읽고 있어요 (${now}/${total})`)), [])
   // 새 글이 오면 따라 내려간다. 위로 올려서 읽는 중이면 그대로 둔다.
   useLayoutEffect(() => { if (follow.current && log.current) log.current.scrollTop = log.current.scrollHeight }, [items])
 
@@ -73,7 +82,8 @@ export function Workspace({ ready }: { ready: boolean }) {
     retire()
     follow.current = true
     setFile(opened)
-    setView(opened.view)
+    setView(opened.kind === 'table' ? opened.view : undefined)
+    setMarked([])
     add({ kind: 'event', text: `‘${opened.name}’ 파일을 열었어요` })
     input.current?.focus()
   }
@@ -96,9 +106,12 @@ export function Workspace({ ready }: { ready: boolean }) {
       follow.current = true
       setItems((old) => [...old, mine, { id: ++lastId, kind: 'wait' }])
       setDraft('')
+      setReading('')
       try {
         const result = await unwrap(window.api.ask(history, view ? { sheet: view.info.sheet, headerRow: view.info.headerRow } : null))
         if (result.kind !== 'text') add(result)
+        else if (result.notes?.length) setItems((old) => [...old.slice(0, -1), { ...old.at(-1)!, notes: result.notes } as Item])
+        if (result.kind === 'found') setMarked(result.lines)
       } catch (e) {
         // 답을 받지 못했으면 적은 글을 돌려준다. 쓰다가 멈춘 글은 남긴다.
         setItems((old) => (old.at(-1)?.kind === 'wait' ? old.slice(0, -2) : old))
@@ -126,14 +139,16 @@ export function Workspace({ ready }: { ready: boolean }) {
             <div className="empty">
               <h1>무엇을 도와드릴까요?</h1>
               <div className="attach">
-                <p>엑셀 파일을 여기에 놓으면 내용을 물어보거나 정리할 수 있어요.<br /><span className="muted">원본은 그대로 두고, 바꾼 파일은 새로 만들어요.</span></p>
-                <button className="primary" disabled={!!busy} onClick={pick}>엑셀 파일 고르기</button>
+                <p>파일을 여기에 놓으면 내용을 물어보거나 정리할 수 있어요.<br /><span className="muted">엑셀, 워드, 한글, PDF, TXT · 원본은 바뀌지 않아요.</span></p>
+                <button className="primary" disabled={!!busy} onClick={pick}>파일 고르기</button>
               </div>
-              <p className="muted">파일 없이 안내문 쓰기, 문장 다듬기, 요약, 엑셀 수식 질문도 할 수 있어요.</p>
+              <p className="muted">파일이 없어도 안내문 쓰기, 문장 다듬기, 요약, 엑셀 수식 질문도 할 수 있어요.</p>
               <div className="chips">{STARTERS.map((s) => <button key={s} onClick={() => { setDraft(s); input.current?.focus() }}>{s.trim().replace(/:$/, '')}</button>)}</div>
             </div>
           )}
-          {items.map((item) => <Bubble key={item.id} item={item} busy={!!busy} writing={writing && item === items.at(-1)}
+          {items.map((item) => <Bubble key={item.id} item={item} busy={!!busy} writing={writing && item === items.at(-1)} reading={reading} doc={file?.kind === 'document' && !item.past ? file.doc : undefined}
+            onMark={setMarked}
+            onWord={(text) => act('저장하는 중이에요…', async () => { const s = await unwrap(window.api.saveText(text)); if (s) add({ kind: 'event', text: `‘${s.name}’ 파일로 저장했어요` }) })}
             onSave={(planId) => act('저장하는 중이에요…', async () => { const s = await unwrap(window.api.save(planId)); if (s) change(item.id, { saved: s.name }) })}
             onCancel={() => change(item.id, { past: true })}
             onFix={(planId, fixes) => act('적용하는 중이에요…', async () => add(await unwrap(window.api.applyFixes(planId, fixes)) as Body))}
@@ -142,20 +157,30 @@ export function Workspace({ ready }: { ready: boolean }) {
         </div>
         {error && <p className="note bad" role="alert">{error}</p>}
         {busy && !writing && <p className="muted" role="status">{busy}</p>}
-        {view && fresh && !busy && <div className="chips small">{ideas(view).map((idea) => <button key={idea} onClick={() => { setDraft(idea); input.current?.focus() }}>{idea}</button>)}</div>}
+        {file && fresh && !busy && <div className="chips small">{ideas(view).map((idea) => <button key={idea} onClick={() => { setDraft(idea); input.current?.focus() }}>{idea}</button>)}</div>}
         <form className="ask" onSubmit={(e) => { e.preventDefault(); ask() }}>
-          <textarea ref={input} rows={file ? 2 : 3} value={draft} maxLength={6000} aria-label="질문이나 요청" placeholder={file ? '표에 대해 묻거나, 바꿀 내용을 적어 주세요' : '여기에 적어 주세요. 줄을 바꾸려면 Shift+Enter'}
+          <textarea ref={input} rows={file ? 2 : 3} value={draft} maxLength={6000} aria-label="질문이나 요청" placeholder={view ? '표에 대해 묻거나, 바꿀 내용을 적어 주세요' : file ? '문서에 대해 묻거나, 요약을 부탁해 보세요' : '여기에 적어 주세요. 줄을 바꾸려면 Shift+Enter'}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); ask() } }} />
           {writing ? <button type="button" onClick={() => void window.api.cancelAi()}>멈추기</button> : <button className="primary" disabled={!ready || !!busy || !draft.trim()}>보내기</button>}
         </form>
         <p className="fine">AI가 틀릴 수 있어요. 진료 판단에는 쓰지 마세요.
-          {!file && items.length > 0 && <> <button className="link" disabled={!!busy} onClick={pick}>엑셀 파일 열기</button></>}
+          {!file && items.length > 0 && <> <button className="link" disabled={!!busy} onClick={pick}>파일 열기</button></>}
           {items.length > 0 && <> <button className="link" disabled={!!busy} onClick={clear}>대화 지우기</button></>}
         </p>
       </div>
 
-      {file && view && (
+      {file?.kind === 'document' && (
+        <div className="panel">
+          <div className="filebar">
+            <h1 title={file.name}>{file.name}</h1>
+            <button disabled={!!busy} onClick={pick}>다른 파일</button>
+            <button disabled={!!busy} onClick={close}>닫기</button>
+          </div>
+          <Paper key={file.id} doc={file.doc} marked={marked} />
+        </div>
+      )}
+      {file?.kind === 'table' && view && (
         <div className="panel">
           <div className="filebar">
             <h1 title={file.name}>{file.name}</h1>
@@ -177,6 +202,8 @@ export function Workspace({ ready }: { ready: boolean }) {
 }
 
 interface Actions {
+  onMark: (lines: number[]) => void
+  onWord: (text: string) => void
   onSave: (planId: number) => void
   onCancel: () => void
   onFix: (planId: number, fixes: Fix[]) => void
@@ -184,15 +211,36 @@ interface Actions {
   onContinue: () => void
 }
 
-function Bubble({ item, busy, writing, onSave, onCancel, onFix, onSheet, onContinue }: { item: Item; busy: boolean; writing: boolean } & Actions) {
+function Bubble({ item, busy, writing, reading, doc, onMark, onWord, onSave, onCancel, onFix, onSheet, onContinue }: { item: Item; busy: boolean; writing: boolean; reading: string; doc?: Doc } & Actions) {
   if (item.kind === 'event') return <p className="event">{item.text}</p>
   if (item.kind === 'user') return <article className="user"><span className="sr">나</span><p className="prose">{item.text}</p></article>
   const faded = item.past && (item.kind === 'preview' || item.kind === 'blocked')
   return (
     <article className={`assistant ${faded ? 'past' : ''}`}>
       <span className="sr">AI</span>
-      {item.kind === 'wait' && <Waiting />}
-      {item.kind === 'text' && <><p className="prose">{item.text}</p>{!writing && <button className="link" onClick={() => void window.api.copyText(item.text)}>복사</button>}</>}
+      {item.kind === 'wait' && <Waiting label={reading || 'AI가 읽고 있어요…'} />}
+      {item.kind === 'text' && <><p className="prose">{item.text}</p>{!writing && (
+        <>
+          {item.notes?.map((n) => <p key={n} className="note warn small">{n}</p>)}
+          <div className="row">
+            <button className="link" onClick={() => void window.api.copyText(item.text)}>복사</button>
+            <button className="link" disabled={busy} onClick={() => onWord(item.text)}>워드 파일로 저장</button>
+          </div>
+        </>
+      )}</>}
+      {item.kind === 'found' && (
+        <>
+          <p className="prose">{item.answer}</p>
+          {doc && item.lines.length > 0 && (
+            <div className="quotes">
+              <small>근거가 된 원문. 누르면 오른쪽에서 보여 드려요.</small>
+              {item.lines.map((i) => <button key={i} onClick={() => onMark([i])}>{doc.lines[i].page && <small>{doc.lines[i].page}쪽 </small>}{doc.lines[i].text}</button>)}
+            </div>
+          )}
+          {item.notes.map((n) => <p key={n} className="note warn small">{n}</p>)}
+          <button className="link" onClick={() => void window.api.copyText(item.answer)}>복사</button>
+        </>
+      )}
       {item.kind === 'message' && <p role="status">{item.message}</p>}
       {item.kind === 'answer' && <AnswerCard answer={item.answer} busy={busy} onSheet={item.past ? undefined : () => onSheet(item.answerId)} />}
       {item.kind === 'blocked' && <Blocked reason={item.reason} fixes={item.past ? [] : item.fixes} busy={busy} onAgree={(fixes) => onFix(item.planId, fixes)} />}
@@ -201,10 +249,10 @@ function Bubble({ item, busy, writing, onSave, onCancel, onFix, onSheet, onConti
   )
 }
 
-function Waiting() {
+function Waiting({ label }: { label: string }) {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => { const t = setInterval(() => setSeconds((s) => s + 1), 1000); return () => clearInterval(t) }, [])
-  return <p className="muted" role="status">AI가 읽고 있어요… {seconds >= 3 && <span aria-hidden>{seconds}초</span>}</p>
+  return <p className="muted" role="status">{label} {seconds >= 3 && <span aria-hidden>{seconds}초</span>}</p>
 }
 
 function AnswerCard({ answer, busy, onSheet }: { answer: Answer; busy: boolean; onSheet?: () => void }) {

@@ -119,3 +119,12 @@ td.changed, thead th.changed { background: var(--marker); }
 .card dl div { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .card dt { color: var(--muted); flex: none; }
 .card dd { margin: 0; font-weight: 700; text-align: right; }
+.note.small { font-size: 0.88rem; padding: 8px 12px; }
+.paper { position: relative; flex: 1; min-height: 0; overflow: auto; background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 18px 24px; }
+.paper p { margin: 0 0 8px; padding: 2px 6px; border-radius: 4px; overflow-wrap: anywhere; user-select: text; }
+.paper p.changed { background: var(--marker); }
+.page-no { display: block; margin: 14px 0 8px; padding-top: 10px; border-top: 1px dashed var(--line); color: var(--muted); }
+.paper > div:first-child .page-no { margin-top: 0; padding-top: 0; border: 0; }
+.quotes { display: grid; gap: 6px; width: 100%; }
+.quotes > small { color: var(--muted); }
+.quotes button { text-align: left; font-size: 0.9rem; padding: 7px 12px; border: 0; border-left: 3px solid var(--navy); border-radius: 4px; background: var(--navy-soft); overflow-wrap: anywhere; }

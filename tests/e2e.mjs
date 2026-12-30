@@ -57,7 +57,7 @@ try {
   const letter = await ask('12월 직원 회의 안내문을 세 줄로 써줘. 날짜는 비워줘')
   expect(await letter.getByRole('button', { name: '복사' }).count(), '파일 없이 글쓰기')
   await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, input)
-  await page.getByRole('button', { name: '엑셀 파일 열기' }).click()
+  await page.getByRole('button', { name: '파일 열기' }).click()
   await page.locator('.head').waitFor()
   await shot('3-open')
 
@@ -91,10 +91,33 @@ try {
   })
   await shot('7-long')
   expect(scroll.대화 && !scroll.창 && !scroll.화면, `스크롤 하나: ${JSON.stringify(scroll)}`)
+  // 글 문서: 종류마다 열리는지, 답의 근거가 원문에 표시되는지 본다.
+  const openDoc = async (name) => {
+    const path = join(work, 'files', name)
+    copyFileSync(join(root, 'tests/fixtures', name), path)
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }) }, path)
+    await page.getByRole('button', { name: '다른 파일' }).click()
+    await page.locator('.filebar h1', { hasText: name }).waitFor()
+    return page.locator('.paper').innerText()
+  }
+  await page.getByRole('button', { name: '대화 지우기' }).click()
+  for (const [name, word] of [['교육안내.txt', '본관 3층'], ['당번표.docx', '화 | 이시험'], ['한글샘플.hwp', '원본 HWP'], ['회의록.hwpx', '정샘플'], ['업무지침.pdf', '여름휴가']]) {
+    expect((await openDoc(name)).includes(word), `열기: ${name}`)
+  }
+  const found = await ask('여름휴가는 며칠까지 쓸 수 있어?')
+  await shot('8-document')
+  expect(/5일/.test(await found.innerText()) && /여름휴가/.test(await page.locator('.paper .changed').first().innerText()), '문서 질문과 근거 표시')
+  await openDoc('교육안내.txt')
+  const summary = await ask('두 줄로 요약해줘')
+  await summary.getByRole('button', { name: '워드 파일로 저장' }).click()
+  await page.locator('.event', { hasText: '_글_' }).waitFor()
+  await shot('9-summary')
+  expect(readdirSync(join(work, 'files')).some((f) => /^교육안내_글_.*docx$/.test(f)), '요약을 워드로 저장')
+
   const outside = await page.evaluate(() => fetch('https://example.com').then(() => '열림', () => '막힘'))
   console.log('화면에서 외부 접속:', outside)
   await page.getByRole('button', { name: 'AI 설정' }).click()
-  await shot('8-settings')
+  await shot('10-settings')
   console.log(await page.locator('.setup .note').allInnerTexts())
   console.log('앱 로그:\n' + readFileSync(join(work, 'data/app.log'), 'utf8'))
   console.log('화면 오류:', problems.filter((p) => !p.includes('example.com')))

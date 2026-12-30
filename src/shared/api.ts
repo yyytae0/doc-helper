@@ -1,3 +1,4 @@
+import type { Doc } from '../core/document'
 import type { Answer, Fix, Preview, SheetInfo } from '../core/engine'
 
 export interface ModelView {
@@ -26,7 +27,10 @@ export interface SetupState {
 
 export type AiStatus = { state: 'none' } | { state: 'loading' } | { state: 'ready' } | { state: 'error'; message: string }
 
-export interface OpenedFile {
+export type OpenedFile = OpenedTable | { kind: 'document'; id: number; name: string; doc: Doc }
+
+export interface OpenedTable {
+  kind: 'table'
   id: number
   name: string
   sheets: { name: string; hidden: boolean }[]
@@ -42,8 +46,10 @@ export interface SheetView {
 export interface Message { role: 'user' | 'assistant'; content: string }
 
 export type AskResult =
-  /** 글은 onChatText로 이미 다 보냈다. */
-  | { kind: 'text' }
+  /** 글은 onChatText로 이미 다 보냈다. notes는 덧붙일 주의 사항 */
+  | { kind: 'text'; notes?: string[] }
+  /** 문서에서 찾은 답. lines는 근거가 된 원문 줄 번호 */
+  | { kind: 'found'; answer: string; lines: number[]; notes: string[] }
   | { kind: 'answer'; answerId: number; answer: Answer }
   | { kind: 'preview'; planId: number; preview: Preview }
   | { kind: 'blocked'; planId: number; reason: string; fixes: { id: Fix; label: string }[] }
@@ -64,18 +70,22 @@ export interface Api {
   openSaved(): Promise<Result<OpenedFile>>
   readSheet(sheet: string, headerRow?: number): Promise<Result<SheetView>>
   closeFile(): Promise<Result<null>>
-  /** 대화의 마지막 말에 답한다. 파일을 열었으면 보고 있는 시트와 제목 줄을 함께 보낸다. */
+  /** 대화의 마지막 말에 답한다. 파일을 열었으면 보고 있는 시트와 제목 줄을 함께 보낸다. 글 문서면 null이다. */
   ask(messages: Message[], place: { sheet: string; headerRow: number } | null): Promise<Result<AskResult>>
   /** 질문의 답으로 나온 집계표를 새 시트로 저장할 수 있게 미리보기를 만든다. */
   answerToSheet(answerId: number): Promise<Result<AskResult>>
   forgetChat(): Promise<Result<null>>
   applyFixes(planId: number, fixes: Fix[]): Promise<Result<AskResult>>
   save(planId: number): Promise<Result<{ name: string } | null>>
+  /** 글을 워드 파일로 저장하고 폴더에서 보여 준다. */
+  saveText(text: string): Promise<Result<{ name: string } | null>>
   showSaved(): Promise<Result<null>>
   cancelAi(): Promise<Result<null>>
   copyText(text: string): Promise<Result<null>>
   onAiStatus(fn: (status: AiStatus) => void): () => void
   onInstallProgress(fn: (progress: { id: string; done: number; total: number; stage: 'copy' | 'start' | 'test' }) => void): () => void
+  /** 긴 문서를 나눠 읽는 중일 때 몇 번째 부분인지 알린다. */
+  onReading(fn: (step: { now: number; total: number }) => void): () => void
   onChatText(fn: (text: string) => void): () => void
 }
 

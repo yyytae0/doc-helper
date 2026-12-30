@@ -1,4 +1,1 @@
-* text=auto eol=lf
-*.xlsx binary
-*.csv binary
-*.png binary
+tests/fixtures/*.txt -text
